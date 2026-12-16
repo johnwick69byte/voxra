@@ -39,6 +39,16 @@ def _looks_like_jwt(value: str) -> bool:
     return value.startswith("eyJ") and value.count(".") >= 2
 
 
+def _is_direct_auth_token(value: str) -> bool:
+    """Values MessageCentral accepts as-is in the `authToken` header.
+
+    - JWT copied from the dashboard "Generate token" button.
+    - Dashboard API key (starts with "MC_"). This is NOT the account password,
+      so sending it as Base64 `key` to the token API returns "password is wrong".
+    """
+    return _looks_like_jwt(value) or value.startswith("MC_")
+
+
 def _password_as_base64_key(raw: str) -> str:
     """MessageCentral token API `key` must be the dashboard password in Base64."""
     compact = "".join(raw.split())
@@ -60,8 +70,9 @@ async def _get_messagecentral_token() -> Optional[str]:
     if _MC_TOKEN and _MC_TOKEN_EXPIRES and datetime.now(timezone.utc) < _MC_TOKEN_EXPIRES:
         return _MC_TOKEN
 
-    # Dashboard "Generate token" copies a JWT. That is the authToken, not the `key`.
-    if _looks_like_jwt(secret):
+    # A JWT or an MC_ API key goes straight into the authToken header; only a
+    # plain dashboard password is exchanged for a token below.
+    if _is_direct_auth_token(secret):
         _MC_TOKEN = secret
         _MC_TOKEN_EXPIRES = datetime.now(timezone.utc) + timedelta(hours=20)
         return _MC_TOKEN

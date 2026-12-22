@@ -34,10 +34,13 @@ export const adminAPI = {
   reject: (userId: string, reason?: string) =>
     api.post(`/admin/creators/${userId}/reject`, { reason }),
   suspend: (userId: string) => api.post(`/admin/users/${userId}/suspend`),
+  unsuspend: (userId: string) => api.post(`/admin/users/${userId}/unsuspend`),
 
-  withdrawals: () => api.get("/admin/withdrawals/pending"),
-  processedWithdrawals: () => api.get("/admin/withdrawals/processed"),
-  failedWithdrawals: () => api.get("/admin/withdrawals/failed"),
+  withdrawals: (q?: string) => api.get("/admin/withdrawals/pending", { params: { q: q || undefined } }),
+  processedWithdrawals: (q?: string) =>
+    api.get("/admin/withdrawals/processed", { params: { q: q || undefined } }),
+  failedWithdrawals: (q?: string) =>
+    api.get("/admin/withdrawals/failed", { params: { q: q || undefined } }),
   modelReferrals: () => api.get("/admin/model-referrals"),
   markPaid: (id: string, admin_notes?: string) =>
     api.post(`/admin/withdrawals/${id}/mark-paid`, { admin_notes }),
@@ -70,6 +73,10 @@ export const adminAPI = {
   health: () => api.get("/admin/health"),
   audit: () => api.get("/admin/audit"),
   walletSearch: (phone: string) => api.get("/admin/wallets/search", { params: { phone } }),
+  walletTransactions: (
+    phone: string,
+    params?: { direction?: "CREDIT" | "DEBIT"; skip?: number; limit?: number }
+  ) => api.get("/admin/wallets/transactions", { params: { phone, ...params } }),
   walletCredit: (phone: string, amount: number) =>
     api.post("/admin/wallets/credit", { phone, amount }),
 };

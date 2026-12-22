@@ -5,10 +5,30 @@ import { adminAPI } from "../services/api";
 export default function Creators() {
   const [tab, setTab] = useState<"pending" | "verified">("pending");
   const [items, setItems] = useState<any[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
 
   const load = async (which: "pending" | "verified" = tab) => {
     const res = which === "pending" ? await adminAPI.pendingCreators() : await adminAPI.verifiedCreators();
     setItems(res.data.creators || []);
+  };
+
+  const toggleSuspend = async (c: any, suspend: boolean) => {
+    if (suspend && !window.confirm(`Suspend ${c.user?.name || c.user_id}? They will be blocked from using the app until unblocked.`)) return;
+    setBusy(c.user_id);
+    try {
+      if (suspend) await adminAPI.suspend(c.user_id);
+      else await adminAPI.unsuspend(c.user_id);
+      toast.success(suspend ? "Suspended" : "Unblocked");
+      setItems((prev) =>
+        prev.map((x) =>
+          x.user_id === c.user_id ? { ...x, user: { ...(x.user || {}), is_suspended: suspend } } : x
+        )
+      );
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || "Action failed");
+    } finally {
+      setBusy(null);
+    }
   };
 
   useEffect(() => {
@@ -58,7 +78,13 @@ export default function Creators() {
                 <td>{c.user?.phone || "—"}</td>
                 <td>₹{c.audio_rate_per_minute}</td>
                 <td>₹{c.video_rate_per_minute}</td>
-                <td><span className="badge warn">{c.verification_status}</span></td>
+                <td>
+                  {c.user?.is_suspended ? (
+                    <span className="badge danger">suspended</span>
+                  ) : (
+                    <span className="badge warn">{c.verification_status}</span>
+                  )}
+                </td>
                 <td className="row">
                   {tab === "pending" ? (
                     <>
@@ -66,7 +92,11 @@ export default function Creators() {
                       <button className="btn danger" onClick={async () => { await adminAPI.reject(c.user_id); toast.success("Rejected"); load(); }}>Reject</button>
                     </>
                   ) : (
-                    <button className="btn danger" onClick={async () => { await adminAPI.suspend(c.user_id); toast.success("Suspended"); }}>Suspend</button>
+                    c.user?.is_suspended ? (
+                      <button className="btn ok" disabled={busy === c.user_id} onClick={() => toggleSuspend(c, false)}>Unblock</button>
+                    ) : (
+                      <button className="btn danger" disabled={busy === c.user_id} onClick={() => toggleSuspend(c, true)}>Suspend</button>
+                    )
                   )}
                 </td>
               </tr>

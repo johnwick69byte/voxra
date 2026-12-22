@@ -47,3 +47,20 @@ export function istTime(value: string | number | Date | null | undefined): strin
     return String(value);
   }
 }
+
+/** Date only, in Indian time. */
+export function istDay(value: string | number | Date | null | undefined): string {
+  if (value == null || value === "") return "—";
+  try {
+    const date = asUtcDate(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    return date.toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+  } catch {
+    return String(value);
+  }
+}

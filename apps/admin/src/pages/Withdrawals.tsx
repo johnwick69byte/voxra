@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { adminAPI } from "../services/api";
+import { istDate, istDay, istTime } from "../utils/format";
 
 const TABS = ["pending", "processed", "failed"] as const;
 type Tab = (typeof TABS)[number];
@@ -109,21 +110,38 @@ export default function Withdrawals() {
   const [tab, setTab] = useState<Tab>("pending");
   const [items, setItems] = useState<any[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const load = async (which: Tab = tab) => {
-    const res =
-      which === "pending"
-        ? await adminAPI.withdrawals()
-        : which === "processed"
-        ? await adminAPI.processedWithdrawals()
-        : await adminAPI.failedWithdrawals();
-    setItems(res.data.withdrawals || []);
+  const load = async (which: Tab = tab, q: string = query) => {
+    setLoading(true);
+    try {
+      const res =
+        which === "pending"
+          ? await adminAPI.withdrawals(q)
+          : which === "processed"
+          ? await adminAPI.processedWithdrawals(q)
+          : await adminAPI.failedWithdrawals(q);
+      setItems(res.data.withdrawals || []);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || "Could not load withdrawals");
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
-    load(tab);
+    load(tab, query);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+  }, [tab, query]);
+
+  const runSearch = () => setQuery(search.trim());
+  const clearSearch = () => {
+    setSearch("");
+    setQuery("");
+  };
+  const closedLabel = tab === "processed" ? "Paid on" : tab === "failed" ? "Closed on" : null;
 
   const markPaid = async (id: string) => {
     setBusy(id);
@@ -190,10 +208,31 @@ export default function Withdrawals() {
           </button>
         ))}
       </div>
+      <div className="panel" style={{ marginBottom: 16 }}>
+        <div className="row">
+          <input
+            className="search-input"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && runSearch()}
+            placeholder="Search by name, phone, username, request ID, UPI or account number"
+          />
+          <button className="btn" onClick={runSearch} disabled={loading}>
+            {loading ? "Searching…" : "Search"}
+          </button>
+          {query && (
+            <button className="btn ghost" onClick={clearSearch}>
+              Clear
+            </button>
+          )}
+        </div>
+      </div>
       <div className="panel">
         <table>
           <thead>
             <tr>
+              <th>Date (IST)</th>
+              <th>Time (IST)</th>
               <th>Request</th>
               <th>User</th>
               <th>Requested</th>
@@ -202,12 +241,15 @@ export default function Withdrawals() {
               <th>Referral (5%) / platform</th>
               <th>Payout details</th>
               <th>Status</th>
+              {closedLabel && <th>{closedLabel}</th>}
               <th></th>
             </tr>
           </thead>
           <tbody>
             {items.map((w) => (
               <tr key={w.request_id}>
+                <td className="nowrap">{istDay(w.created_at)}</td>
+                <td className="nowrap">{istTime(w.created_at)}</td>
                 <td>{w.request_id}</td>
                 <td>{userCell(w)}</td>
                 <td>{inr(w.amount)}</td>
@@ -220,6 +262,9 @@ export default function Withdrawals() {
                 <td>{referralCell(w)}</td>
                 <td>{payoutCell(w)}</td>
                 <td><span className="badge warn">{w.status}</span></td>
+                {closedLabel && (
+                  <td className="nowrap">{istDate(w.paid_at || w.processed_at)}</td>
+                )}
                 <td className="row">
                   {tab === "pending" && (
                     <>
@@ -244,8 +289,12 @@ export default function Withdrawals() {
                 </td>
               </tr>
             ))}
-            {!items.length && (
-              <tr><td colSpan={9} style={{ color: "var(--muted)" }}>Nothing here</td></tr>
+            {!loading && !items.length && (
+              <tr>
+                <td colSpan={closedLabel ? 12 : 11} style={{ color: "var(--muted)" }}>
+                  {query ? `No withdrawals match "${query}"` : "Nothing here"}
+                </td>
+              </tr>
             )}
           </tbody>
         </table>

@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import logging
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -313,18 +314,74 @@ async def force_end(call_id: str, admin: dict = Depends(require_admin)):
     return result
 
 
+def _local_phone_digits(phone: str) -> str:
+    """Strip to digits and drop a leading 91 (12 digits) or 1 (11 digits)."""
+    digits = "".join(c for c in (phone or "") if c.isdigit())
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    return digits
+
+
+async def _find_user_by_phone(db, phone: str, projection: dict) -> dict | None:
+    digits = _local_phone_digits(phone)
+    if not digits:
+        return None
+    variants = [digits, f"91{digits}", f"+91{digits}", f"0{digits}"]
+    return await db.users.find_one(
+        {"phone": {"$in": variants}, "deleted": {"$ne": True}},
+        {"_id": 0, **projection},
+    )
+
+
+async def _user_ids_matching(db, q: str, limit: int = 500) -> list[str]:
+    """User ids whose name, username, phone or user_id match the search text."""
+    q = (q or "").strip()
+    if not q:
+        return []
+    pattern = re.escape(q)
+    ors: list[dict] = [
+        {"name": {"$regex": pattern, "$options": "i"}},
+        {"username": {"$regex": pattern, "$options": "i"}},
+        {"user_id": q},
+    ]
+    digits = "".join(c for c in q if c.isdigit())
+    if len(digits) >= 4:
+        local = _local_phone_digits(digits)
+        ors.append({"phone": {"$regex": re.escape(local)}})
+    docs = await db.users.find({"$or": ors}, {"_id": 0, "user_id": 1}).to_list(limit)
+    return [d["user_id"] for d in docs]
+
+
 @router.get("/calls/logs")
-async def call_logs(skip: int = 0, limit: int = 100, admin: dict = Depends(require_admin)):
+async def call_logs(
+    skip: int = 0,
+    limit: int = 100,
+    q: str | None = None,
+    admin: dict = Depends(require_admin),
+):
     db = get_db()
     page_size = min(max(limit, 1), 200)
+    query: dict = {}
+    q = (q or "").strip()
+    if q:
+        user_ids = await _user_ids_matching(db, q)
+        query = {
+            "$or": [
+                {"call_id": q},
+                {"caller_id": {"$in": user_ids}},
+                {"receiver_id": {"$in": user_ids}},
+            ]
+        }
     calls = (
-        await db.call_records.find({}, {"_id": 0, "decline_token": 0})
+        await db.call_records.find(query, {"_id": 0, "decline_token": 0})
         .sort("created_at", -1)
         .skip(max(skip, 0))
         .limit(page_size)
         .to_list(page_size)
     )
-    total = await db.call_records.count_documents({})
+    total = await db.call_records.count_documents(query)
     # Enrich with peer names
     ids: set[str] = set()
     for c in calls:
@@ -334,18 +391,22 @@ async def call_logs(skip: int = 0, limit: int = 100, admin: dict = Depends(requi
     if ids:
         async for u in db.users.find(
             {"user_id": {"$in": [i for i in ids if i]}},
-            {"_id": 0, "user_id": 1, "name": 1},
+            {"_id": 0, "user_id": 1, "name": 1, "phone": 1},
         ):
-            names[u["user_id"]] = u.get("name")
+            names[u["user_id"]] = u
     for c in calls:
-        c["caller_name"] = names.get(c.get("caller_id"))
-        c["receiver_name"] = names.get(c.get("receiver_id"))
+        caller = names.get(c.get("caller_id")) or {}
+        receiver = names.get(c.get("receiver_id")) or {}
+        c["caller_name"] = caller.get("name")
+        c["caller_phone"] = caller.get("phone")
+        c["receiver_name"] = receiver.get("name")
+        c["receiver_phone"] = receiver.get("phone")
         c["commission"] = c.get("commission_amount", 0)
 
     ended = ["ENDED", "ENDED_INSUFFICIENT_BALANCE"]
     summary_rows = await db.call_records.aggregate(
         [
-            {"$match": {"status": {"$in": ended}}},
+            {"$match": {**query, "status": {"$in": ended}}},
             {
                 "$group": {
                     "_id": None,
@@ -505,6 +566,20 @@ async def suspend_user(user_id: str, admin: dict = Depends(require_admin)):
     return {"success": True}
 
 
+@router.post("/users/{user_id}/unsuspend")
+async def unsuspend_user(user_id: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "user_id": 1, "deleted": 1})
+    if user is None:
+        raise HTTPException(404, "User not found")
+    # Deleted accounts are also flagged suspended; never revive them here.
+    if user.get("deleted"):
+        raise HTTPException(400, "This account was deleted and cannot be unblocked")
+    await db.users.update_one({"user_id": user_id}, {"$set": {"is_suspended": False}})
+    await _audit(admin["user_id"], "unsuspend_user", {"user_id": user_id})
+    return {"success": True}
+
+
 def _withdrawal_view(row: dict, live_referrer: dict | None = None) -> dict:
     """Return a withdrawal row with the 10% fee split for the admin table.
 
@@ -642,10 +717,32 @@ async def _attach_withdrawal_users(db, items: list[dict]) -> list[dict]:
     return items
 
 
+async def _withdrawal_query(db, status_filter: dict, q: str | None) -> dict:
+    q = (q or "").strip()
+    if not q:
+        return status_filter
+    user_ids = await _user_ids_matching(db, q)
+    pattern = re.escape(q)
+    return {
+        **status_filter,
+        "$or": [
+            {"request_id": q},
+            {"user_id": {"$in": user_ids}},
+            {"upi_id": {"$regex": pattern, "$options": "i"}},
+            {"bank_details.account_number": {"$regex": pattern}},
+        ],
+    }
+
+
 @router.get("/withdrawals/pending")
-async def pending_withdrawals(admin: dict = Depends(require_admin)):
+async def pending_withdrawals(q: str | None = None, admin: dict = Depends(require_admin)):
     db = get_db()
-    items = await db.withdrawal_requests.find({"status": "PENDING"}, {"_id": 0}).to_list(100)
+    query = await _withdrawal_query(db, {"status": "PENDING"}, q)
+    items = (
+        await db.withdrawal_requests.find(query, {"_id": 0})
+        .sort("created_at", -1)
+        .to_list(200)
+    )
     refs = await model_referral_service.resolve_withdrawal_referrers(
         [item.get("user_id") for item in items]
     )
@@ -659,10 +756,11 @@ async def pending_withdrawals(admin: dict = Depends(require_admin)):
 
 
 @router.get("/withdrawals/processed")
-async def processed_withdrawals(admin: dict = Depends(require_admin)):
+async def processed_withdrawals(q: str | None = None, admin: dict = Depends(require_admin)):
     db = get_db()
+    query = await _withdrawal_query(db, {"status": {"$in": ["PAID", "PROCESSED"]}}, q)
     items = (
-        await db.withdrawal_requests.find({"status": {"$in": ["PAID", "PROCESSED"]}}, {"_id": 0})
+        await db.withdrawal_requests.find(query, {"_id": 0})
         .sort("paid_at", -1)
         .to_list(200)
     )
@@ -674,10 +772,11 @@ async def processed_withdrawals(admin: dict = Depends(require_admin)):
 
 
 @router.get("/withdrawals/failed")
-async def failed_withdrawals(admin: dict = Depends(require_admin)):
+async def failed_withdrawals(q: str | None = None, admin: dict = Depends(require_admin)):
     db = get_db()
+    query = await _withdrawal_query(db, {"status": {"$in": ["REJECTED", "FAILED"]}}, q)
     items = (
-        await db.withdrawal_requests.find({"status": "REJECTED"}, {"_id": 0})
+        await db.withdrawal_requests.find(query, {"_id": 0})
         .sort("created_at", -1)
         .to_list(200)
     )
@@ -1440,6 +1539,103 @@ async def admin_wallet_search(phone: str, admin: dict = Depends(require_admin)):
         "balance": wallet.get("balance", 0),
         "earnings_balance": wallet.get("earnings_balance", 0),
     }
+
+
+# Transaction types by direction. Amounts are stored positive; the type says
+# whether money went into or out of the user's wallet.
+_CREDIT_TX_TYPES = [
+    "RECHARGE",
+    "CALL_CREDIT",
+    "CHAT_CREDIT",
+    "GIFT_CREDIT",
+    "REFERRAL_BONUS",
+    "MODEL_REFERRAL_BONUS",
+    "WITHDRAW_REVERSED",
+]
+_DEBIT_TX_TYPES = ["CALL_DEBIT", "CHAT_DEBIT", "GIFT_DEBIT", "WITHDRAW_HOLD"]
+
+
+def _tx_direction(tx_type: str | None) -> str:
+    if tx_type in _CREDIT_TX_TYPES:
+        return "CREDIT"
+    if tx_type in _DEBIT_TX_TYPES:
+        return "DEBIT"
+    return "NONE"
+
+
+@router.get('/wallets/transactions')
+async def admin_wallet_transactions(
+    phone: str,
+    direction: str | None = None,
+    skip: int = 0,
+    limit: int = 50,
+    admin: dict = Depends(require_admin),
+):
+    """All wallet credits and debits for the user with this phone number.
+
+    direction: CREDIT, DEBIT, or empty for both. Recharge attempts that never
+    completed (RECHARGE_PENDING not SUCCESS) are listed with direction NONE
+    when no filter is set; successful ones are skipped because a separate
+    RECHARGE row records the actual credit.
+    """
+    db = get_db()
+    user = await _find_user_by_phone(db, phone, {"user_id": 1})
+    if not user:
+        raise HTTPException(404, f"No user found for phone '{phone}'")
+    user_id = user["user_id"]
+
+    direction = (direction or "").strip().upper()
+    if direction == "CREDIT":
+        query: dict = {"user_id": user_id, "type": {"$in": _CREDIT_TX_TYPES}}
+    elif direction == "DEBIT":
+        query = {"user_id": user_id, "type": {"$in": _DEBIT_TX_TYPES}}
+    else:
+        query = {
+            "user_id": user_id,
+            "$nor": [{"type": "RECHARGE_PENDING", "metadata.status": "SUCCESS"}],
+        }
+
+    page_size = min(max(limit, 1), 200)
+    rows = (
+        await db.transactions.find(query, {"_id": 0})
+        .sort("created_at", -1)
+        .skip(max(skip, 0))
+        .limit(page_size)
+        .to_list(page_size)
+    )
+    total = await db.transactions.count_documents(query)
+
+    out = []
+    for tx in rows:
+        meta = tx.get("metadata") or {}
+        out.append(
+            {
+                "transaction_id": tx.get("transaction_id"),
+                "type": tx.get("type"),
+                "direction": _tx_direction(tx.get("type")),
+                "amount": round(float(tx.get("amount") or 0), 2),
+                "description": tx.get("description"),
+                "status": meta.get("status"),
+                "reference": meta.get("order_id") or meta.get("call_id") or meta.get("request_id"),
+                "created_at": tx.get("created_at"),
+            }
+        )
+
+    totals_rows = await db.transactions.aggregate(
+        [
+            {"$match": {"user_id": user_id, "type": {"$in": _CREDIT_TX_TYPES + _DEBIT_TX_TYPES}}},
+            {"$group": {"_id": "$type", "total": {"$sum": "$amount"}, "count": {"$sum": 1}}},
+        ]
+    ).to_list(50)
+    totals = {"credit": 0.0, "debit": 0.0, "credit_count": 0, "debit_count": 0}
+    for r in totals_rows:
+        key = "credit" if r["_id"] in _CREDIT_TX_TYPES else "debit"
+        totals[key] += float(r.get("total") or 0)
+        totals[f"{key}_count"] += int(r.get("count") or 0)
+    totals["credit"] = round(totals["credit"], 2)
+    totals["debit"] = round(totals["debit"], 2)
+
+    return {"success": True, "transactions": out, "total": total, "totals": totals}
 
 
 @router.post('/wallets/credit')

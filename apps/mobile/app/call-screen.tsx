@@ -93,6 +93,8 @@ export default function CallScreen() {
   const peerName = String(params.peerName || "Peer");
   const peerId = String(params.peerId || "");
   const channelName = String(params.channelName || `channel_${callId}`);
+  // A call placed from a chat goes back to that chat when it ends.
+  const returnTo = String(params.returnTo || "");
   const initialToken = String(params.agoraToken || "");
   const initialAppId = String(params.agoraAppId || "");
   const initialUid = params.agoraUid ? Number(params.agoraUid) : undefined;
@@ -293,7 +295,9 @@ export default function CallScreen() {
     engineRef.current = null;
     reset();
     if (navigateReview) {
-      router.replace({ pathname: "/call-review", params: { callId, peerName, peerId } });
+      router.replace({ pathname: "/call-review", params: { callId, peerName, peerId, returnTo } });
+    } else if (returnTo === "chat" && router.canGoBack()) {
+      router.back();
     } else {
       router.replace("/(tabs)/browse");
     }

@@ -247,6 +247,10 @@ export default function RootLayout() {
         type: "info",
         text1: "New message",
         text2: preview || "Open Chat to reply",
+        onPress: () => {
+          Toast.hide();
+          if (payload.conversation_id) router.push(`/chat/${payload.conversation_id}`);
+        },
         visibilityTime: 4000,
       });
     };

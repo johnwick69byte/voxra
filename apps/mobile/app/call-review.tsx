@@ -10,17 +10,21 @@ import { theme } from "../src/theme/tokens";
 import { APP_NAME } from "../src/theme/brand";
 
 export default function CallReview() {
-  const { callId, peerName, peerId } = useLocalSearchParams<{
+  const { callId, peerName, peerId, returnTo } = useLocalSearchParams<{
     callId: string;
     peerName?: string;
     peerId?: string;
+    returnTo?: string;
   }>();
   const router = useRouter();
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const done = () => router.replace("/(tabs)/browse");
+  const done = () => {
+    if (returnTo === "chat" && router.canGoBack()) router.back();
+    else router.replace("/(tabs)/browse");
+  };
 
   const submit = async () => {
     if (!callId) {

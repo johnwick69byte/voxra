@@ -16,14 +16,13 @@ import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import Toast from "react-native-toast-message";
-import { creatorsAPI, callsAPI, moderationAPI, chatAPI } from "../../src/services/api";
+import { creatorsAPI, moderationAPI, chatAPI } from "../../src/services/api";
 import { useAuthStore } from "../../src/store/authStore";
 import { StatusDot } from "../../src/components/StatusDot";
 import { PrimaryButton } from "../../src/components/PrimaryButton";
 import { AppText } from "../../src/components/ui";
 import { theme } from "../../src/theme/tokens";
-import { ensureCallPermissions, explainPermissionFailure } from "../../src/services/permissions";
-import { ensureCallDisclaimer } from "../../src/services/callDisclaimer";
+import { useStartCall } from "../../src/hooks/useStartCall";
 
 const LAST_RATE_KEY = "last_viewed_audio_rate";
 const H = Dimensions.get("window").height;
@@ -38,13 +37,10 @@ const REPORT_REASONS = [
 ];
 
 export default function CreatorProfile() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, fromChat } = useLocalSearchParams<{ id: string; fromChat?: string }>();
   const router = useRouter();
   const [creator, setCreator] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  // Guards the call buttons: the permission dialog plus the network round trip
-  // take time, and a second tap would start a duplicate call.
-  const [busy, setBusy] = useState(false);
   const [photoIdx, setPhotoIdx] = useState(0);
   const viewer = useAuthStore((s) => s.user);
   const canChat = viewer?.user_type !== "creator" && viewer?.user_id !== id;
@@ -89,6 +85,12 @@ export default function CreatorProfile() {
     return imgs;
   }, [creator]);
 
+  const { startCall: placeCall, busy } = useStartCall();
+  const startCall = (callType: "AUDIO" | "VIDEO") => {
+    if (unavailable) return;
+    placeCall({ creatorId: String(id), name: creator?.name, callType });
+  };
+
   const unavailable = creator && ["DND", "BUSY"].includes(creator.status);
   const offline = creator?.status === "OFFLINE";
   const isFollowing = !!creator?.is_following;
@@ -114,58 +116,27 @@ export default function CreatorProfile() {
     }
   };
 
-  const startCall = async (call_type: "AUDIO" | "VIDEO") => {
-    if (unavailable) return;
-    // Guard against double-taps: the permission dialog and the network round
-    // trip both take time, and a second tap would start a duplicate call.
-    if (busy) return;
-    setBusy(true);
-    try {
-      const agreed = await ensureCallDisclaimer();
-      if (!agreed) return;
-      const perm = await ensureCallPermissions(call_type === "VIDEO", { interactive: true });
-      if (!perm.granted) {
-        // Never fail silently -- an unresponsive button is indistinguishable
-        // from a broken app.
-        explainPermissionFailure(perm);
-        return;
-      }
-      const status = await creatorsAPI.status(String(id));
-      if (!status.data.available || ["DND", "BUSY"].includes(status.data.status)) {
-        Alert.alert("Unavailable", status.data.reason || "Creator is not available");
-        return;
-      }
-      const res = await callsAPI.initiate(String(id), call_type);
-      router.push({
-        pathname: "/call-screen",
-        params: {
-          callId: res.data.call_id,
-          channelName: res.data.channel_name,
-          callType: call_type,
-          role: "caller",
-          peerName: creator?.name || "Creator",
-          peerId: String(id),
-        },
-      });
-    } catch (e: any) {
-      Toast.show({
-        type: "error",
-        text1: "Cannot start call",
-        text2: e?.response?.data?.detail || e.message,
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const startChat = async () => {
     if (!canChat || chatBusy || !id) return;
+    // Opened from this creator's chat: go back to it, not to a second copy.
+    if (fromChat && router.canGoBack()) {
+      router.back();
+      return;
+    }
     setChatBusy(true);
     try {
       const res = await chatAPI.open(String(id));
       const conversationId = res.data?.conversation?.conversation_id;
       if (!conversationId) throw new Error("Chat was not created");
-      router.push(`/chat/${conversationId}`);
+      router.push({
+        pathname: "/chat/[conversationId]",
+        params: {
+          conversationId,
+          peerId: String(id),
+          peerName: creator?.name || "",
+          peerPicture: photos[0] || "",
+        },
+      });
     } catch (e: any) {
       Toast.show({
         type: "error",

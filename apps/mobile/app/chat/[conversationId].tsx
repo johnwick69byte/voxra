@@ -1,271 +1,398 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  View,
+  ActivityIndicator,
+  AppState,
   FlatList,
-  StyleSheet,
-  TextInput,
-  Pressable,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  View,
 } from "react-native";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Toast from "react-native-toast-message";
-import { chatAPI } from "../../src/services/api";
+import { chatAPI, creatorsAPI } from "../../src/services/api";
 import { useAuthStore } from "../../src/store/authStore";
 import { useChatStore } from "../../src/store/chatStore";
+import { useChatThread, useChatThreadStore } from "../../src/store/chatThreadStore";
 import { socketService } from "../../src/services/socket";
-import { setOpenChatThread } from "../../src/services/activeChat";
-import { AppText, ScreenHeader } from "../../src/components/ui";
+import { isChatThreadOpen, setOpenChatThread } from "../../src/services/activeChat";
+import { CallType, useStartCall } from "../../src/hooks/useStartCall";
+import { AppText, Avatar, ErrorState } from "../../src/components/ui";
+import { CallSheet } from "../../src/components/chat/CallSheet";
+import { ChatHeader } from "../../src/components/chat/ChatHeader";
+import { Composer } from "../../src/components/chat/Composer";
+import {
+  BubbleRow,
+  DayLabel,
+  DayRow,
+  MessageBubble,
+} from "../../src/components/chat/MessageBubble";
+import { formatClock, formatDay, parseServerTime } from "../../src/utils/chatTime";
 import { theme } from "../../src/theme/tokens";
 
-function newClientId() {
-  return `cmsg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+const RUN_GAP_MS = 5 * 60 * 1000;
+
+type Peer = {
+  id?: string;
+  name?: string;
+  picture?: string | null;
+  status?: string | null;
+  audioRate?: number | null;
+  videoRate?: number | null;
+};
+
+function useKeyboardVisible() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const ios = Platform.OS === "ios";
+    const show = Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", () => setVisible(true));
+    const hide = Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", () => setVisible(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  return visible;
 }
 
 export default function ChatThreadScreen() {
-  const { conversationId } = useLocalSearchParams<{ conversationId: string }>();
+  const params = useLocalSearchParams<{
+    conversationId: string;
+    peerId?: string;
+    peerName?: string;
+    peerPicture?: string;
+  }>();
+  const id = String(params.conversationId || "");
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const user = useAuthStore((s) => s.user);
+  const keyboardVisible = useKeyboardVisible();
+  const userId = useAuthStore((s) => s.user?.user_id);
+  const isCreatorAccount = useAuthStore((s) => s.user?.user_type === "creator");
   const refreshUnread = useChatStore((s) => s.refresh);
+  const thread = useChatThread(id);
+  const { load, loadOlder, receive, setDraft, send, retry, discard } = useChatThreadStore.getState();
+  const { startCall, busy: callBusy } = useStartCall();
+
   const listRef = useRef<FlatList>(null);
-  const pendingId = useRef<string | null>(null);
+  const inputRef = useRef<TextInput>(null);
+  const atBottom = useRef(true);
+  const [error, setError] = useState<string | null>(null);
+  const [showLatest, setShowLatest] = useState(false);
+  const [callType, setCallType] = useState<CallType | null>(null);
+  const [peer, setPeer] = useState<Peer>({
+    id: params.peerId,
+    name: params.peerName,
+    picture: params.peerPicture,
+  });
 
-  const [messages, setMessages] = useState<any[]>([]);
-  const [draft, setDraft] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
-  const [role, setRole] = useState<"fan" | "creator">("fan");
-  const [balance, setBalance] = useState<number | null>(null);
-  const [price, setPrice] = useState(1);
-  const [peerName, setPeerName] = useState("Chat");
+  const isFan = thread.loaded ? thread.role === "fan" : !isCreatorAccount;
+  const peerId = thread.peerId || peer.id;
+  const peerName = peer.name || "Chat";
 
-  const isFan = role === "fan";
-  const canAfford = !isFan || (balance != null && balance >= price);
-
-  const load = useCallback(async () => {
-    if (!conversationId) return;
+  const refresh = useCallback(async () => {
+    if (!id) return;
     try {
-      const [thread, inbox] = await Promise.all([
-        chatAPI.messages(conversationId),
-        chatAPI.conversations(),
-      ]);
-      setMessages(thread.data.messages || []);
-      setRole(thread.data.role === "creator" ? "creator" : "fan");
-      setBalance(thread.data.balance != null ? Number(thread.data.balance) : null);
-      setPrice(Number(thread.data.message_price || 1));
-      const peer = (inbox.data.conversations || []).find(
-        (row: any) => row.conversation_id === conversationId
-      );
-      if (peer?.peer_name) setPeerName(peer.peer_name);
-      refreshUnread();
+      await load(id);
+      setError(null);
     } catch (e: any) {
-      Toast.show({
-        type: "error",
-        text1: "Could not open chat",
-        text2: e?.response?.data?.detail || e.message,
-      });
-    } finally {
-      setLoading(false);
+      setError(e?.response?.data?.detail || "Check your connection and try again.");
+      return;
     }
-  }, [conversationId, refreshUnread]);
+    refreshUnread();
+
+    // The header is a detail: a failure here must not hide the messages.
+    const loaded = useChatThreadStore.getState().threads[id];
+    try {
+      if (loaded?.role === "fan" && loaded.peerId) {
+        const { data } = await creatorsAPI.get(loaded.peerId);
+        const c = data.creator;
+        setPeer({
+          id: loaded.peerId,
+          name: c.name || "Creator",
+          picture: c.picture,
+          status: c.status,
+          audioRate: c.audio_rate_per_minute,
+          videoRate: c.video_rate_per_minute,
+        });
+      } else {
+        const { data } = await chatAPI.conversations();
+        const row = (data.conversations || []).find((r: any) => r.conversation_id === id);
+        if (row) setPeer({ id: row.peer_id, name: row.peer_name, picture: row.peer_picture });
+      }
+    } catch {
+      /* keep what we have */
+    }
+  }, [id, load, refreshUnread]);
 
   useFocusEffect(
     useCallback(() => {
-      setOpenChatThread(conversationId || null);
-      load();
+      setOpenChatThread(id || null);
+      refresh();
       return () => setOpenChatThread(null);
-    }, [conversationId, load])
+    }, [id, refresh])
   );
 
   useEffect(() => {
     const onMessage = (payload: any) => {
-      if (!payload || payload.conversation_id !== conversationId) return;
-      setMessages((prev) => {
-        if (prev.some((row) => row.message_id === payload.message_id)) return prev;
-        return [...prev, payload];
-      });
-      chatAPI.markRead(conversationId).then(() => refreshUnread()).catch(() => {});
+      if (!payload || payload.conversation_id !== id) return;
+      receive(payload);
+      if (!atBottom.current) setShowLatest(true);
+      // Only what the person can see counts as read. Coming back to the chat
+      // reloads it, and that marks the rest.
+      if (isChatThreadOpen(id) && AppState.currentState === "active") {
+        chatAPI.markRead(id).then(() => refreshUnread()).catch(() => {});
+      }
+    };
+    const onStatus = (payload: any) => {
+      setPeer((p) => (payload?.user_id && payload.user_id === p.id ? { ...p, status: payload.status } : p));
+    };
+    // Messages sent while the connection was down are not replayed.
+    const catchUp = () => {
+      if (isChatThreadOpen(id)) refresh();
     };
     socketService.on("chat_message", onMessage);
-    return () => socketService.off("chat_message", onMessage);
-  }, [conversationId, refreshUnread]);
+    socketService.on("creator_status", onStatus);
+    socketService.on("connect", catchUp);
+    const appState = AppState.addEventListener("change", (state) => {
+      if (state === "active") catchUp();
+    });
+    return () => {
+      socketService.off("chat_message", onMessage);
+      socketService.off("creator_status", onStatus);
+      socketService.off("connect", catchUp);
+      appState.remove();
+    };
+  }, [id, receive, refresh, refreshUnread]);
 
-  const send = async () => {
-    const text = draft.trim();
-    if (!conversationId || !text || sending || !canAfford) return;
-    const clientId = pendingId.current || newClientId();
-    pendingId.current = clientId;
-    setSending(true);
-    try {
-      const res = await chatAPI.send(conversationId, text, clientId);
-      const message = res.data?.message;
-      pendingId.current = null;
-      setDraft("");
-      if (res.data?.balance != null) setBalance(Number(res.data.balance));
-      if (message) {
-        setMessages((prev) => {
-          if (prev.some((row) => row.message_id === message.message_id)) return prev;
-          return [...prev, message];
-        });
+  // Newest first, because the list is inverted.
+  const rows = useMemo(() => {
+    const items = [
+      ...thread.messages.map((m) => ({
+        key: m.client_message_id || m.message_id,
+        text: m.text,
+        mine: m.sender_id === userId,
+        date: parseServerTime(m.created_at),
+        state: "sent" as const,
+      })),
+      ...thread.outbox.map((m) => ({
+        key: m.clientId,
+        text: m.text,
+        mine: true,
+        date: parseServerTime(m.createdAt),
+        state: m.status,
+        clientId: m.clientId,
+        error: m.error,
+        rejected: m.rejected,
+      })),
+    ];
+    const out: (BubbleRow | DayRow)[] = [];
+    items.forEach((item, i) => {
+      const prev = items[i - 1];
+      const next = items[i + 1];
+      const day = item.date ? formatDay(item.date) : "";
+      const sameRun = (a?: (typeof items)[number], b?: (typeof items)[number]) =>
+        !!a?.date &&
+        !!b?.date &&
+        a.mine === b.mine &&
+        a.date.toDateString() === b.date.toDateString() &&
+        Math.abs(b.date.getTime() - a.date.getTime()) < RUN_GAP_MS;
+      if (item.date && item.date.toDateString() !== prev?.date?.toDateString()) {
+        out.push({ kind: "day", key: `day_${item.date.toDateString()}_${item.key}`, label: day });
       }
-    } catch (e: any) {
-      const status = e?.response?.status;
-      if (status === 402) {
-        pendingId.current = null;
-        setBalance((current) => (current == null || current >= price ? Math.max(price - 0.01, 0) : current));
-        Toast.show({
-          type: "error",
-          text1: "Not enough balance",
-          text2: "Add money to your wallet to send a message.",
-        });
-      } else {
-        Toast.show({
-          type: "error",
-          text1: "Message not sent",
-          text2: e?.response?.data?.detail || "Please try again.",
-        });
-      }
-    } finally {
-      setSending(false);
-    }
+      const { date, ...rest } = item;
+      out.push({
+        kind: "message",
+        ...rest,
+        clock: formatClock(date),
+        first: !sameRun(prev, item),
+        last: !sameRun(item, next),
+      });
+    });
+    return out.reverse();
+  }, [thread.messages, thread.outbox, userId]);
+
+  const waiting = thread.outbox.filter((m) => m.status === "sending").length;
+  const { balance, price, draft } = thread;
+  // Money for messages still on their way is already spoken for.
+  const canAfford = !isFan || (balance != null && balance - waiting * price >= price);
+  const canSend = thread.loaded && !!draft.trim() && canAfford;
+
+  const toLatest = useCallback((animated = true) => {
+    setShowLatest(false);
+    listRef.current?.scrollToOffset({ offset: 0, animated });
+  }, []);
+
+  const onSend = () => {
+    if (!canSend) return;
+    send(id, draft.trim());
+    setDraft(id, "");
+    toLatest();
   };
 
-  return (
-    <KeyboardAvoidingView
-      style={styles.wrap}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
-      <ScreenHeader title={peerName} subtitle={isFan ? `₹${price} per message` : "Replies are free"} />
-      {loading ? (
-        <ActivityIndicator color={theme.colors.brand} style={{ marginTop: 32 }} />
+  const onRetry = useCallback((clientId: string) => retry(id, clientId), [id, retry]);
+  const onDiscard = useCallback((clientId: string) => discard(id, clientId), [id, discard]);
+  const onEdit = useCallback(
+    (clientId: string) => {
+      const t = useChatThreadStore.getState().threads[id];
+      const item = t?.outbox.find((m) => m.clientId === clientId);
+      if (!item) return;
+      discard(id, clientId);
+      setDraft(id, [item.text, t.draft].filter(Boolean).join("\n"));
+      inputRef.current?.focus();
+    },
+    [id, discard, setDraft]
+  );
+
+  const openWallet = () => {
+    setCallType(null);
+    router.push("/(tabs)/wallet");
+  };
+
+  const openProfile =
+    isFan && peerId
+      ? () => router.push({ pathname: "/creator/[id]", params: { id: peerId, fromChat: id } })
+      : undefined;
+
+  const renderItem = useCallback(
+    ({ item }: { item: BubbleRow | DayRow }) =>
+      item.kind === "day" ? (
+        <DayLabel label={item.label} />
       ) : (
-        <FlatList
-          ref={listRef}
-          data={messages}
-          keyExtractor={(item) => item.message_id}
-          contentContainerStyle={{ padding: 16, gap: 8, flexGrow: 1 }}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
-          ListEmptyComponent={
-            <AppText variant="caption" style={{ textAlign: "center", marginTop: 24 }}>
-              {isFan ? "Say hello. Your first message costs ₹" + price + "." : "No messages yet."}
+        <MessageBubble row={item} onRetry={onRetry} onEdit={onEdit} onDiscard={onDiscard} />
+      ),
+    [onRetry, onEdit, onDiscard]
+  );
+
+  return (
+    // Android draws edge to edge and no longer shrinks the window for the
+    // keyboard, so both platforms need the padding.
+    <KeyboardAvoidingView style={styles.wrap} behavior="padding">
+      <ChatHeader
+        name={peerName}
+        picture={peer.picture}
+        status={isFan ? peer.status : null}
+        onOpenProfile={openProfile}
+        onCall={
+          isFan && peerId
+            ? (type) => {
+                Keyboard.dismiss();
+                setCallType(type);
+              }
+            : undefined
+        }
+        callBusy={callBusy}
+        callDisabled={peer.status === "DND" || peer.status === "BUSY"}
+      />
+
+      <View style={styles.body}>
+        {!thread.loaded && error ? (
+          <ErrorState message={error} onRetry={refresh} />
+        ) : !thread.loaded ? (
+          <ActivityIndicator color={theme.colors.brandLight} style={{ marginTop: 32 }} />
+        ) : rows.length === 0 ? (
+          <Pressable style={styles.empty} onPress={Keyboard.dismiss} accessible={false}>
+            <Avatar uri={peer.picture} name={peerName} size={88} style={{ borderRadius: 44 }} />
+            <AppText style={styles.emptyTitle}>
+              {isFan ? `Say hello to ${peerName}` : "No messages yet"}
             </AppText>
-          }
-          renderItem={({ item }) => {
-            const mine = item.sender_id === user?.user_id;
-            return (
-              <View style={[styles.bubble, mine ? styles.mine : styles.theirs]}>
-                <AppText style={[styles.bubbleText, mine && styles.mineText]}>{item.text}</AppText>
-                {Number(item.price) > 0 ? (
-                  <AppText style={[styles.price, mine && styles.minePrice]}>₹{Number(item.price)}</AppText>
-                ) : null}
-              </View>
-            );
-          }}
-        />
-      )}
-
-      {isFan && balance != null && balance < price ? (
-        <Pressable style={styles.lowBalance} onPress={() => router.push("/(tabs)/wallet")}>
-          <Ionicons name="wallet-outline" size={16} color={theme.colors.warning} />
-          <AppText style={styles.lowBalanceText}>Add money to send a message</AppText>
-        </Pressable>
-      ) : null}
-
-      <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-        {isFan ? (
-          <AppText variant="caption" style={styles.balanceHint}>
-            {balance == null ? "Wallet" : `Wallet ₹${balance.toFixed(0)} · ₹${price} per message`}
-          </AppText>
-        ) : null}
-        <View style={styles.composerRow}>
-          <TextInput
-            style={styles.input}
-            value={draft}
-            onChangeText={setDraft}
-            placeholder={isFan ? "Message" : "Reply"}
-            placeholderTextColor={theme.colors.textMuted}
-            multiline
-            maxLength={1000}
-          />
-          <Pressable
-            onPress={send}
-            disabled={!draft.trim() || sending || !canAfford}
-            style={[styles.send, (!draft.trim() || sending || !canAfford) && styles.sendOff]}
-          >
-            {sending ? (
-              <ActivityIndicator color={theme.colors.onBrand} size="small" />
-            ) : (
-              <Ionicons name="send" size={18} color={theme.colors.onBrand} />
-            )}
+            {isFan ? (
+              <AppText variant="caption" style={styles.emptyText}>
+                Each message you send costs ₹{price}. Their replies are free.
+              </AppText>
+            ) : null}
           </Pressable>
-        </View>
+        ) : (
+          <FlatList
+            ref={listRef}
+            data={rows}
+            inverted
+            keyExtractor={(row) => row.key}
+            renderItem={renderItem}
+            contentContainerStyle={styles.list}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+            // Stay put when a message arrives while reading older ones.
+            maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 80 }}
+            onScroll={(e) => {
+              atBottom.current = e.nativeEvent.contentOffset.y < 80;
+              if (atBottom.current) setShowLatest(false);
+            }}
+            scrollEventThrottle={64}
+            onEndReached={() => loadOlder(id)}
+            onEndReachedThreshold={0.4}
+            ListFooterComponent={
+              thread.nextBefore ? (
+                <ActivityIndicator color={theme.colors.textMuted} style={{ marginVertical: 16 }} />
+              ) : null
+            }
+          />
+        )}
+        {showLatest ? (
+          <Pressable style={styles.latest} onPress={() => toLatest()} accessibilityRole="button">
+            <Ionicons name="arrow-down" size={16} color={theme.colors.onBrand} />
+            <AppText style={styles.latestText}>New message</AppText>
+          </Pressable>
+        ) : null}
       </View>
+
+      <Composer
+        ref={inputRef}
+        value={draft}
+        onChange={(text) => setDraft(id, text)}
+        onSend={onSend}
+        canSend={canSend}
+        hint={isFan && balance != null ? `₹${price} per message · ₹${Math.floor(balance)} in wallet` : null}
+        lowBalance={isFan && balance != null && waiting === 0 && balance < price}
+        onAddMoney={openWallet}
+        bottomInset={keyboardVisible ? 0 : insets.bottom}
+      />
+
+      <CallSheet
+        type={callType}
+        name={peerName}
+        picture={peer.picture}
+        rate={callType === "VIDEO" ? peer.videoRate : peer.audioRate}
+        balance={balance}
+        status={peer.status}
+        onClose={() => setCallType(null)}
+        onConfirm={(type) => {
+          setCallType(null);
+          if (peerId) startCall({ creatorId: peerId, name: peerName, callType: type, returnTo: "chat" });
+        }}
+        onAddMoney={openWallet}
+      />
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: theme.colors.background },
-  bubble: {
-    maxWidth: "82%",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 16,
+  body: { flex: 1 },
+  list: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 12 },
+  empty: { flex: 1, alignItems: "center", justifyContent: "center", padding: 32 },
+  emptyTitle: {
+    marginTop: 18,
+    fontFamily: theme.font.displayMedium,
+    fontSize: 21,
+    lineHeight: 28,
+    textAlign: "center",
   },
-  mine: { alignSelf: "flex-end", backgroundColor: theme.colors.brand },
-  theirs: {
-    alignSelf: "flex-start",
-    backgroundColor: theme.colors.surface,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  bubbleText: { color: theme.colors.text, fontFamily: theme.font.body, fontSize: 15, lineHeight: 21 },
-  mineText: { color: theme.colors.onBrand },
-  price: { marginTop: 4, fontSize: 11, color: theme.colors.textMuted, fontFamily: theme.font.bodySemi },
-  minePrice: { color: "rgba(255,255,255,0.75)" },
-  lowBalance: {
+  emptyText: { marginTop: 6, textAlign: "center", lineHeight: 20 },
+  latest: {
+    position: "absolute",
+    bottom: 10,
+    alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    marginHorizontal: 16,
-    marginBottom: 8,
-    padding: 10,
-    borderRadius: 12,
-    backgroundColor: "rgba(245,158,11,0.12)",
-  },
-  lowBalanceText: { color: theme.colors.warning, fontFamily: theme.font.bodySemi, fontSize: 13 },
-  composer: {
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
-    paddingHorizontal: 12,
-    paddingTop: 8,
-    backgroundColor: theme.colors.backgroundElevated,
-  },
-  balanceHint: { marginBottom: 6, marginLeft: 4 },
-  composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
-  input: {
-    flex: 1,
-    minHeight: 44,
-    maxHeight: 120,
-    borderRadius: 16,
+    gap: 6,
     paddingHorizontal: 14,
-    paddingVertical: 10,
-    backgroundColor: theme.colors.surface,
-    color: theme.colors.text,
-    fontFamily: theme.font.body,
-    fontSize: 15,
-  },
-  send: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: theme.colors.brand,
-    alignItems: "center",
-    justifyContent: "center",
   },
-  sendOff: { opacity: 0.45 },
+  latestText: { fontFamily: theme.font.bodySemi, fontSize: 13, color: theme.colors.onBrand },
 });

@@ -6,20 +6,9 @@ import { chatAPI } from "../../src/services/api";
 import { useAuthStore } from "../../src/store/authStore";
 import { useChatStore } from "../../src/store/chatStore";
 import { socketService } from "../../src/services/socket";
-import { AppText, Avatar, EmptyState } from "../../src/components/ui";
+import { AppText, Avatar, CreatorRowSkeleton, EmptyState, ErrorState } from "../../src/components/ui";
+import { formatWhen } from "../../src/utils/chatTime";
 import { theme } from "../../src/theme/tokens";
-
-function formatWhen(value?: string) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay = date.toDateString() === now.toDateString();
-  if (sameDay) {
-    return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  }
-  return date.toLocaleDateString([], { month: "short", day: "numeric" });
-}
 
 export default function ChatInboxScreen() {
   const router = useRouter();
@@ -30,16 +19,38 @@ export default function ChatInboxScreen() {
   const [items, setItems] = useState<any[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
   const load = useCallback(async () => {
-    setRefreshing(true);
     try {
       const res = await chatAPI.conversations();
       setItems(res.data.conversations || []);
       setUnread(Number(res.data?.unread_total || 0));
-    } finally {
-      setRefreshing(false);
+      setLoaded(true);
+      setFailed(false);
+    } catch {
+      setFailed(true);
     }
   }, [setUnread]);
+
+  // The spinner is for a pull only. A new message updates the list quietly.
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  };
+
+  const openChat = (item: any) =>
+    router.push({
+      pathname: "/chat/[conversationId]",
+      params: {
+        conversationId: item.conversation_id,
+        peerId: item.peer_id || "",
+        peerName: item.peer_name || "",
+        peerPicture: item.peer_picture || "",
+      },
+    });
 
   useFocusEffect(
     useCallback(() => {
@@ -52,7 +63,11 @@ export default function ChatInboxScreen() {
       load();
     };
     socketService.on("chat_message", onMessage);
-    return () => socketService.off("chat_message", onMessage);
+    socketService.on("connect", onMessage);
+    return () => {
+      socketService.off("chat_message", onMessage);
+      socketService.off("connect", onMessage);
+    };
   }, [load]);
 
   return (
@@ -65,11 +80,21 @@ export default function ChatInboxScreen() {
         data={items}
         keyExtractor={(item) => item.conversation_id}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={load} tintColor={theme.colors.brandLight} />
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.colors.brandLight} />
         }
-        contentContainerStyle={{ padding: 16, paddingBottom: 40, gap: 8 }}
+        contentContainerStyle={styles.list}
         ListEmptyComponent={
-          isCreator ? (
+          !loaded ? (
+            failed ? (
+              <ErrorState message="Check your connection and try again." onRetry={load} />
+            ) : (
+              <View style={{ paddingHorizontal: 16 }}>
+                <CreatorRowSkeleton />
+                <CreatorRowSkeleton />
+                <CreatorRowSkeleton />
+              </View>
+            )
+          ) : isCreator ? (
             <EmptyState
               title="No chats yet"
               subtitle="Fans who message you will show up here. Replies are free."
@@ -83,30 +108,54 @@ export default function ChatInboxScreen() {
             />
           )
         }
-        renderItem={({ item }) => (
-          <Pressable
-            style={styles.row}
-            onPress={() => router.push(`/chat/${item.conversation_id}`)}
-          >
-            <Avatar uri={item.peer_picture} name={item.peer_name} size={52} />
-            <View style={{ flex: 1, marginLeft: 12 }}>
-              <View style={styles.nameRow}>
-                <AppText style={styles.name} numberOfLines={1}>
-                  {item.peer_name || "Chat"}
-                </AppText>
-                <AppText variant="caption">{formatWhen(item.last_message_at)}</AppText>
+        renderItem={({ item }) => {
+          const unread = item.unread > 0;
+          const mine = !!item.last_sender_id && item.last_sender_id === user?.user_id;
+          return (
+            <Pressable
+              style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+              onPress={() => openChat(item)}
+            >
+              <Pressable
+                disabled={isCreator || !item.peer_id}
+                onPress={() =>
+                  router.push({ pathname: "/creator/[id]", params: { id: item.peer_id } })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={`Open ${item.peer_name || "creator"}'s profile`}
+              >
+                <Avatar
+                  uri={item.peer_picture}
+                  name={item.peer_name}
+                  size={54}
+                  style={{ borderRadius: 27 }}
+                />
+              </Pressable>
+              <View style={styles.rowBody}>
+                <View style={styles.line}>
+                  <AppText style={styles.name} numberOfLines={1}>
+                    {item.peer_name || "Chat"}
+                  </AppText>
+                  <AppText style={[styles.when, unread && styles.whenUnread]}>
+                    {item.last_message ? formatWhen(item.last_message_at) : ""}
+                  </AppText>
+                </View>
+                <View style={[styles.line, { marginTop: 3 }]}>
+                  <AppText style={[styles.preview, unread && styles.previewUnread]} numberOfLines={1}>
+                    {item.last_message
+                      ? `${mine ? "You: " : ""}${item.last_message}`
+                      : "No messages yet"}
+                  </AppText>
+                  {unread ? (
+                    <View style={styles.badge}>
+                      <AppText style={styles.badgeText}>{item.unread > 99 ? "99+" : item.unread}</AppText>
+                    </View>
+                  ) : null}
+                </View>
               </View>
-              <AppText variant="caption" numberOfLines={1} style={{ marginTop: 4 }}>
-                {item.last_message || "No messages yet"}
-              </AppText>
-            </View>
-            {item.unread > 0 ? (
-              <View style={styles.badge}>
-                <AppText style={styles.badgeText}>{item.unread > 9 ? "9+" : item.unread}</AppText>
-              </View>
-            ) : null}
-          </Pressable>
-        )}
+            </Pressable>
+          );
+        }}
       />
     </View>
   );
@@ -122,17 +171,16 @@ const styles = StyleSheet.create({
     letterSpacing: -0.6,
   },
   sub: { paddingHorizontal: 20, marginTop: 4, marginBottom: 8 },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: theme.colors.surface,
-    padding: 12,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  nameRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  name: { flex: 1, fontFamily: theme.font.bodyBold, fontSize: 16, color: theme.colors.text },
+  list: { paddingTop: 4, paddingBottom: 40 },
+  row: { flexDirection: "row", alignItems: "center", paddingHorizontal: 20, paddingVertical: 11 },
+  rowPressed: { backgroundColor: theme.colors.backgroundElevated },
+  rowBody: { flex: 1, marginLeft: 14 },
+  line: { flexDirection: "row", alignItems: "center", gap: 8 },
+  name: { flex: 1, fontFamily: theme.font.bodyBold, fontSize: 16, lineHeight: 22 },
+  when: { fontSize: 12, color: theme.colors.textMuted },
+  whenUnread: { color: theme.colors.brandLight, fontFamily: theme.font.bodySemi },
+  preview: { flex: 1, fontSize: 14, lineHeight: 20, color: theme.colors.textSecondary },
+  previewUnread: { color: theme.colors.text, fontFamily: theme.font.bodySemi },
   badge: {
     minWidth: 22,
     height: 22,
@@ -141,7 +189,6 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.brand,
     alignItems: "center",
     justifyContent: "center",
-    marginLeft: 8,
   },
   badgeText: { color: theme.colors.onBrand, fontSize: 11, fontFamily: theme.font.bodyBold },
 });

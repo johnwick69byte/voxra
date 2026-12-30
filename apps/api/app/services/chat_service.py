@@ -33,6 +33,10 @@ def _now() -> datetime:
 
 def _iso(value) -> Optional[str]:
     if isinstance(value, datetime):
+        # Mongo returns naive UTC datetimes. Without an offset the app reads
+        # them as local time, which is 5h30m out in India.
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
         return value.isoformat()
     if value is None:
         return None
@@ -55,6 +59,7 @@ def _message_payload(message: dict) -> dict:
         "message_id": message["message_id"],
         "conversation_id": message["conversation_id"],
         "sender_id": message["sender_id"],
+        "client_message_id": message.get("client_message_id"),
         "text": message.get("text") or "",
         "price": round(float(message.get("price") or 0), 2),
         "created_at": _iso(message.get("created_at")),
@@ -130,6 +135,7 @@ def _conversation_payload(conv: dict, viewer_id: str, peer: Optional[dict] = Non
         "peer_picture": peer.get("picture"),
         "last_message": conv.get("last_message") or "",
         "last_message_at": _iso(conv.get("last_message_at") or conv.get("updated_at")),
+        "last_sender_id": conv.get("last_sender_id"),
         "unread": int(conv.get("fan_unread" if is_fan else "creator_unread") or 0),
         "message_count": int(conv.get("message_count") or 0),
         "role": "fan" if is_fan else "creator",

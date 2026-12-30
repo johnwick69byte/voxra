@@ -369,6 +369,30 @@ def _browse(db, user, following):
     )
 
 
+def test_times_carry_an_offset_and_messages_echo_the_client_id(monkeypatch):
+    from datetime import datetime
+
+    db = _seed_chat()
+    _bind(monkeypatch, db)
+    opened = asyncio.run(chat_service.open_conversation(FAN, "creator_1"))
+    conversation_id = opened["conversation"]["conversation_id"]
+    asyncio.run(chat_service.send_message(FAN, conversation_id, "hello", "client-1"))
+
+    # Mongo hands back naive UTC datetimes.
+    naive = datetime(2026, 12, 30, 19, 0, 0)
+    db.chat_messages.docs[0]["created_at"] = naive
+    db.chat_conversations.docs[0]["last_message_at"] = naive
+
+    thread = asyncio.run(chat_service.list_messages(FAN, conversation_id))
+    assert thread["messages"][0]["created_at"] == "2026-12-30T19:00:00+00:00"
+    assert thread["messages"][0]["client_message_id"] == "client-1"
+
+    inbox = asyncio.run(chat_service.list_conversations(FAN))
+    row = inbox["conversations"][0]
+    assert row["last_message_at"] == "2026-12-30T19:00:00+00:00"
+    assert row["last_sender_id"] == "fan_1"
+
+
 def test_contact_details_are_rejected_and_times_are_allowed(monkeypatch):
     from app.services.chat_filter import contains_contact_details
 

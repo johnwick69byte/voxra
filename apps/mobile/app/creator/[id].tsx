@@ -403,8 +403,8 @@ export default function CreatorProfile() {
               </Pressable>
             ) : (
               <AppText style={[styles.coversText, styles.covers]}>
-                Your balance covers about {minutes(audioRate)} min of audio
-                {minutes(videoRate) > 0 ? ` or ${minutes(videoRate)} min of video` : ""}
+                Your balance covers about {minutes(audioRate)} min audio
+                {minutes(videoRate) > 0 ? `, ${minutes(videoRate)} min video` : ""}
               </AppText>
             )
           ) : null}
@@ -627,7 +627,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     paddingHorizontal: 16,
     paddingTop: 12,
-    backgroundColor: "rgba(7,13,12,0.96)",
+    backgroundColor: theme.colors.background,
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
   },

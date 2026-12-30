@@ -35,6 +35,7 @@ iPhone call screen needs CallKit with VoIP push, which is not built.
   listeners attached (`IncomingCallAppState`). Otherwise the native ring shows.
 - **Answering on a locked phone needs no unlock.** The app stays above the lock
   screen only while that call is on screen (`setReceivedCallOnScreen`).
+  The call itself is described in [CALLS_AND_PIP.md](CALLS_AND_PIP.md).
 - **Only one outcome wins on the server.** Decline, cancel and timeout go through
   `_finish_ring`; accept has its own atomic update. A loser notifies nobody.
 - **The sound is fixed per channel.** To change it, bump `CHANNEL_ID` in

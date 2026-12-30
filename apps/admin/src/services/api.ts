@@ -68,6 +68,11 @@ export const adminAPI = {
   markSupportRead: (id: string) => api.post(`/admin/support/messages/${id}/mark-read`),
   replySupport: (id: string, reply: string) =>
     api.post(`/admin/support/messages/${id}/reply`, { reply }),
+  reports: () => api.get("/admin/reports"),
+  resolveReport: (id: string) => api.post(`/admin/reports/${id}/resolve`),
+  deletionRequests: () => api.get("/admin/deletion-requests"),
+  approveDeletion: (id: string) => api.post(`/admin/deletion-requests/${id}/approve`),
+  rejectDeletion: (id: string) => api.post(`/admin/deletion-requests/${id}/reject`),
   broadcast: (title: string, body: string, audience = "all") =>
     api.post("/admin/notifications/broadcast", { title, body, audience }),
   health: () => api.get("/admin/health"),

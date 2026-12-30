@@ -122,7 +122,7 @@ async def _has_live_call(db, creator_id: str) -> bool:
             "receiver_id": creator_id,
             "status": {"$in": ["RINGING", "ACCEPTED", "LIVE"]},
         },
-        {"_id": 0, "call_id": 1, "status": 1, "created_at": 1, "accepted_at": 1},
+        {"_id": 0, "call_id": 1, "status": 1, "created_at": 1, "accepted_at": 1, "last_billing_time": 1},
     ).to_list(10)
     if not rows:
         return False
@@ -150,7 +150,10 @@ async def _has_live_call(db, creator_id: str) -> bool:
             await call_service.finalize_call(row["call_id"], status="ENDED_DISCONNECT")
             continue
 
-        # LIVE: the billing loop refreshes a Redis key every minute.
+        # LIVE: every billed minute is stamped on the row, so a call that is
+        # still being billed is still running even when Redis is down.
+        if call_service.billed_recently(row, now):
+            return True
         try:
             r = get_redis()
             if r and await r.exists(call_billing_key(row["call_id"])):

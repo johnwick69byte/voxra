@@ -38,6 +38,8 @@ services:
         value: simpletalk
       - key: SOCKETIO_CORS_ORIGINS
         value: "*"
+      - key: ALLOW_LEGACY_SOCKET_AUTH
+        value: "false"
       - key: DEV_OTP_CODE
         value: ""
       # Set these in Render Dashboard → Environment (do not commit secrets):

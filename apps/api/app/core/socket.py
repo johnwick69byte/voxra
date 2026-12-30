@@ -54,12 +54,46 @@ async def disconnect(sid):
     logger.info("socket disconnected %s user=%s", sid, user_id)
 
 
+async def _verified_user_id(data: Any) -> Optional[str]:
+    data = data if isinstance(data, dict) else {}
+    token = data.get("token")
+    if not token:
+        legacy = data.get("user_id")
+        if legacy and get_settings().allow_legacy_socket_auth:
+            return str(legacy)
+        return None
+
+    from fastapi import HTTPException
+
+    from app.core.database import get_db
+    from app.core.security import decode_token
+
+    try:
+        user_id = decode_token(str(token)).get("sub")
+    except HTTPException:
+        return None
+    user = await get_db().users.find_one(
+        {"user_id": user_id}, {"_id": 0, "is_suspended": 1, "deleted": 1}
+    )
+    # An account without either field comes back as {}, which is still a match.
+    if user is None or user.get("is_suspended") or user.get("deleted"):
+        return None
+    return user_id
+
+
 @sio.on("authenticate")
 async def authenticate(sid, data):
-    """Client sends { user_id } after login to join personal room."""
-    user_id = (data or {}).get("user_id")
+    """Client sends { token } after login to join its personal room.
+
+    The identity comes from the signed token, never from the payload: whoever
+    joins a room receives that person's chats, incoming calls and call keys.
+    """
+    user_id = await _verified_user_id(data)
     if not user_id:
         return {"ok": False}
+    previous = sid_to_user_id.get(sid)
+    if previous and previous != user_id:
+        await sio.leave_room(sid, previous)
     was_offline = user_id not in sid_to_user_id.values()
     sid_to_user_id[sid] = user_id
     await sio.enter_room(sid, user_id)
@@ -121,8 +155,17 @@ async def heartbeat(sid, data=None):
 @sio.on("join_call_room")
 async def join_call_room(sid, data):
     call_id = (data or {}).get("call_id")
-    if call_id:
-        await sio.enter_room(sid, f"call:{call_id}")
+    user_id = sid_to_user_id.get(sid)
+    if not call_id or not user_id:
+        return {"ok": False}
+    from app.core.database import get_db
+
+    call = await get_db().call_records.find_one(
+        {"call_id": call_id}, {"_id": 0, "caller_id": 1, "receiver_id": 1}
+    )
+    if not call or user_id not in (call["caller_id"], call["receiver_id"]):
+        return {"ok": False}
+    await sio.enter_room(sid, f"call:{call_id}")
     return {"ok": True}
 
 

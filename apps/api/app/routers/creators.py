@@ -21,6 +21,34 @@ from app.services import presence_service
 router = APIRouter(tags=["creators"])
 
 
+# What other users may see of a creator. An allow-list, because the same document
+# also holds bank details, the UPI ID and the verification selfie, and any field
+# added later must stay private until someone decides otherwise.
+PUBLIC_PROFILE_FIELDS = (
+    "user_id",
+    "bio",
+    "images",
+    "gender",
+    "category",
+    "languages",
+    "famous_profile_link",
+    "audio_rate_per_minute",
+    "video_rate_per_minute",
+    "instant_call_enabled",
+    "is_approved",
+    "is_dnd",
+    "is_online",
+    "last_seen",
+    "avg_rating",
+    "review_count",
+    "created_at",
+)
+
+
+def public_profile(profile: dict) -> dict:
+    return {k: profile[k] for k in PUBLIC_PROFILE_FIELDS if k in profile}
+
+
 def build_search_text(profile: Optional[dict], user: Optional[dict]) -> str:
     """Denormalized lowercase haystack for backend text search."""
     p = profile or {}
@@ -253,7 +281,7 @@ async def browse_creators(
         )
         results.append(
             {
-                **p,
+                **public_profile(p),
                 "name": u.get("name"),
                 "username": u.get("username"),
                 "picture": (p.get("images") or [None])[0] or u.get("picture"),
@@ -467,7 +495,7 @@ async def get_creator(creator_id: str, user: dict = Depends(require_user)):
     return {
         "success": True,
         "creator": {
-            **profile,
+            **public_profile(profile),
             "name": u.get("name") if u else None,
             "username": u.get("username") if u else None,
             "picture": (profile.get("images") or [None])[0]
@@ -620,7 +648,7 @@ async def list_following(user: dict = Depends(require_user)):
             status = await presence_service.get_creator_status(f["creator_id"], profile)
             creators.append(
                 {
-                    **profile,
+                    **public_profile(profile),
                     "name": u.get("name"),
                     "picture": (profile.get("images") or [None])[0] or u.get("picture"),
                     "status": status,

@@ -103,12 +103,7 @@ async def overview(admin: dict = Depends(require_admin)):
     recharge = await db.transactions.aggregate(recharge_pipeline).to_list(1)
     gmv_week = recharge[0]["total"] if recharge else 0
 
-    commission_pipeline = [
-        {"$match": {"type": "COMMISSION", "created_at": {"$gte": week_ago}}},
-        {"$group": {"_id": None, "total": {"$sum": "$amount"}}},
-    ]
-    commission = await db.transactions.aggregate(commission_pipeline).to_list(1)
-    commission_week = commission[0]["total"] if commission else 0
+    commission_week = await _commission_total(db, week_ago)
 
     calls_today = await db.call_records.count_documents({"created_at": {"$gte": day_ago}})
     missed_today = await db.call_records.count_documents({"status": "MISSED", "created_at": {"$gte": day_ago}})
@@ -810,23 +805,26 @@ async def approve_withdrawal_increase(request_id: str, body: dict | None = None,
     req = await db.withdrawal_increase_requests.find_one({"request_id": request_id}, {"_id": 0})
     if not req:
         raise HTTPException(404, "Not found")
-    approved_amount = None
-    if body and body.get("approved_max_amount") is not None:
-        approved_amount = float(body["approved_max_amount"])
-    await db.withdrawal_increase_requests.update_one(
+    approved_amount = float(
+        (body or {}).get("approved_max_amount") or req.get("requested_max_amount") or 0
+    )
+    if not approved_amount > 0:
+        raise HTTPException(400, "Enter the approved amount")
+    result = await db.withdrawal_increase_requests.update_one(
         {"request_id": request_id, "status": "PENDING"},
         {
             "$set": {
                 "status": "APPROVED",
-                "approved_max_amount": approved_amount or req.get("requested_max_amount"),
+                "approved_max_amount": approved_amount,
                 "processed_at": datetime.now(timezone.utc),
             }
         },
     )
-    if approved_amount:
-        await db.creator_profiles.update_one(
-            {"user_id": req["user_id"]}, {"$set": {"max_withdraw_amount": approved_amount}}
-        )
+    if not result.matched_count:
+        raise HTTPException(409, "This request was already handled")
+    await db.creator_profiles.update_one(
+        {"user_id": req["user_id"]}, {"$set": {"max_withdraw_amount": approved_amount}}
+    )
     await _notify_user(
         req["user_id"],
         "Withdrawal limit increased",
@@ -843,10 +841,12 @@ async def reject_withdrawal_increase(request_id: str, admin: dict = Depends(requ
     req = await db.withdrawal_increase_requests.find_one({"request_id": request_id}, {"_id": 0})
     if not req:
         raise HTTPException(404, "Not found")
-    await db.withdrawal_increase_requests.update_one(
+    result = await db.withdrawal_increase_requests.update_one(
         {"request_id": request_id, "status": "PENDING"},
         {"$set": {"status": "REJECTED", "processed_at": datetime.now(timezone.utc)}},
     )
+    if not result.matched_count:
+        raise HTTPException(409, "This request was already handled")
     await _notify_user(
         req["user_id"],
         "Withdrawal limit request rejected",
@@ -873,6 +873,16 @@ async def mark_paid(request_id: str, admin: dict = Depends(require_admin)):
         }
 
     now = datetime.now(timezone.utc)
+
+    # Claim the payout first, so a Reject at the same moment cannot also refund
+    # it. If anything below fails, marking it paid again repairs the settlement.
+    if current_status == "PENDING":
+        claimed = await db.withdrawal_requests.find_one_and_update(
+            {"request_id": request_id, "status": "PENDING"},
+            {"$set": {"status": "PAID", "paid_at": now, "paid_by": admin["user_id"]}},
+        )
+        if not claimed:
+            raise HTTPException(409, "This withdrawal was already handled")
 
     # A new request carries a referral snapshot. Do not let a referral applied
     # after the request retroactively earn a bonus on it. Legacy rows without
@@ -947,15 +957,8 @@ async def mark_paid(request_id: str, admin: dict = Depends(require_admin)):
 
     if current_status == "PENDING":
         await db.withdrawal_requests.update_one(
-            {"request_id": request_id, "status": "PENDING"},
-            {
-                "$set": {
-                    **settlement,
-                    "status": "PAID",
-                    "paid_at": now,
-                    "paid_by": admin["user_id"],
-                }
-            },
+            {"request_id": request_id, "status": "PAID"},
+            {"$set": settlement},
         )
         await _audit(admin["user_id"], "withdrawal_paid", {"request_id": request_id})
         await _notify_user(
@@ -992,34 +995,60 @@ async def mark_paid(request_id: str, admin: dict = Depends(require_admin)):
     }
 
 
+async def _close_withdrawal(
+    db, request_id: str, *, open_statuses: list[str], fields: dict, refund_reason: str | None
+) -> dict | None:
+    """Close a withdrawal once and give the held money back once.
+
+    Returns the request as it was, or None when someone else closed it first.
+    """
+    before = await db.withdrawal_requests.find_one_and_update(
+        {"request_id": request_id, "status": {"$in": open_statuses}},
+        {"$set": {**fields, "processed_at": datetime.now(timezone.utc)}},
+    )
+    if not before:
+        return None
+    if refund_reason:
+        try:
+            await wallet_service.credit_earnings_once(
+                user_id=before["user_id"],
+                amount=before["amount"],
+                tx_type="WITHDRAW_REVERSED",
+                description=refund_reason,
+                metadata={"request_id": request_id},
+                transaction_id=f"tx_withdraw_rev_{request_id}",
+            )
+        except Exception:
+            # Reopen it, so the admin can try again instead of losing the money.
+            await db.withdrawal_requests.update_one(
+                {"request_id": request_id}, {"$set": {"status": before["status"]}}
+            )
+            raise
+    return before
+
+
 @router.post("/withdrawals/{request_id}/reject")
 async def reject_withdrawal(request_id: str, admin: dict = Depends(require_admin)):
     db = get_db()
     req = await db.withdrawal_requests.find_one({"request_id": request_id}, {"_id": 0})
     if not req:
         raise HTTPException(404, "Not found")
-    if req["status"] == "PENDING":
-        await wallet_service.credit_earnings(req["user_id"], req["amount"])
-        await wallet_service.insert_transaction(
-            user_id=req["user_id"],
-            tx_type="WITHDRAW_REVERSED",
-            amount=req["amount"],
-            description="Withdrawal rejected — refunded",
-            metadata={"request_id": request_id},
-            transaction_id=f"tx_withdraw_rev_{request_id}",
-        )
-        await db.withdrawal_requests.update_one(
-            {"request_id": request_id, "status": "PENDING"},
-            {"$set": {"status": "REJECTED", "processed_at": datetime.now(timezone.utc)}},
-        )
+    closed = await _close_withdrawal(
+        db,
+        request_id,
+        open_statuses=["PENDING"],
+        fields={"status": "REJECTED"},
+        refund_reason="Withdrawal rejected — refunded",
+    )
+    if closed:
         await _notify_user(
             req["user_id"],
             "Withdrawal rejected",
             f"₹{req.get('amount')} was returned to your earnings.",
             "withdrawal_rejected",
         )
-    await _audit(admin["user_id"], "withdrawal_reject", {"request_id": request_id})
-    return {"success": True}
+        await _audit(admin["user_id"], "withdrawal_reject", {"request_id": request_id})
+    return {"success": True, "message": "Rejected" if closed else "Already processed"}
 
 
 @router.post("/withdrawals/{request_id}/mark-error")
@@ -1029,30 +1058,22 @@ async def mark_withdrawal_error(request_id: str, body: dict | None = None, admin
     req = await db.withdrawal_requests.find_one({"request_id": request_id}, {"_id": 0})
     if not req:
         raise HTTPException(404, "Not found")
-    if req["status"] in ("REJECTED", "FAILED"):
-        return {"success": True, "message": "Already processed"}
+    # The money left earnings when the withdrawal was requested, so a payout that
+    # failed after being marked paid needs the refund just as much.
     refund = bool((body or {}).get("refund_amount"))
-    if refund and req["status"] == "PENDING":
-        await wallet_service.credit_earnings(req["user_id"], req["amount"])
-        await wallet_service.insert_transaction(
-            user_id=req["user_id"],
-            tx_type="WITHDRAW_REVERSED",
-            amount=req["amount"],
-            description="Withdrawal failed — refunded",
-            metadata={"request_id": request_id},
-            transaction_id=f"tx_withdraw_rev_{request_id}",
-        )
-    await db.withdrawal_requests.update_one(
-        {"request_id": request_id},
-        {
-            "$set": {
-                "status": "FAILED",
-                "payment_error_remarks": (body or {}).get("payment_error_remarks"),
-                "admin_notes": (body or {}).get("admin_notes"),
-                "processed_at": datetime.now(timezone.utc),
-            }
+    closed = await _close_withdrawal(
+        db,
+        request_id,
+        open_statuses=["PENDING", "PAID", "PROCESSED"],
+        fields={
+            "status": "FAILED",
+            "payment_error_remarks": (body or {}).get("payment_error_remarks"),
+            "admin_notes": (body or {}).get("admin_notes"),
         },
+        refund_reason="Withdrawal failed — refunded" if refund else None,
     )
+    if not closed:
+        return {"success": True, "message": "Already processed"}
     await _notify_user(
         req["user_id"],
         "Withdrawal failed",
@@ -1242,13 +1263,34 @@ async def _sum_amount(db, match: dict) -> float:
     return round(rows[0]["total"], 2) if rows else 0.0
 
 
+# The 10% withdrawal fee is kept on the withdrawal itself, not in the ledger.
+_PAID_WITHDRAWALS = {"status": {"$in": ["PAID", "PROCESSED"]}}
+
+
+async def _commission_total(db, since: datetime | None = None) -> float:
+    """Everything the platform kept: call, gift, chat, recharge and withdrawal fees."""
+
+    async def total(collection, match: dict, field: str) -> float:
+        rows = await collection.aggregate(
+            [{"$match": match}, {"$group": {"_id": None, "total": {"$sum": f"${field}"}}}]
+        ).to_list(1)
+        return float(rows[0]["total"] or 0) if rows else 0.0
+
+    ledger = {"created_at": {"$gte": since}} if since else {}
+    paid = {**_PAID_WITHDRAWALS, "paid_at": {"$gte": since}} if since else _PAID_WITHDRAWALS
+    return round(
+        await total(db.platform_commissions, ledger, "amount")
+        + await total(db.withdrawal_requests, paid, "platform_commission_amount"),
+        2,
+    )
+
+
 @router.get("/financial/dashboard")
 async def financial_dashboard(admin: dict = Depends(require_admin)):
     db = get_db()
     total_creators = await db.creator_profiles.count_documents({"is_approved": True})
-    total_revenue = await _sum_amount(
-        db, {"type": {"$in": ["RECHARGE", "CALL_DEBIT", "GIFT_DEBIT", "CHAT_DEBIT"]}}
-    )
+    # Money in. Calls, gifts and chats spend a recharge that is already counted.
+    total_revenue = await _sum_amount(db, {"type": "RECHARGE"})
     chat_rows = await db.platform_commissions.aggregate(
         [
             {"$match": {"type": "CHAT_COMMISSION"}},
@@ -1256,9 +1298,7 @@ async def financial_dashboard(admin: dict = Depends(require_admin)):
         ]
     ).to_list(1)
     chat_revenue = round(chat_rows[0]["total"], 2) if chat_rows else 0.0
-    total_commission = await _sum_amount(
-        db, {"type": {"$in": ["COMMISSION", "GIFT_COMMISSION", "RECHARGE_COMMISSION"]}}
-    )
+    total_commission = await _commission_total(db)
     wd = await db.withdrawal_requests.aggregate(
         [
             {"$match": {"status": {"$in": ["PENDING", "PAID", "PROCESSED", "APPROVED"]}}},
@@ -1290,8 +1330,7 @@ async def financial_dashboard(admin: dict = Depends(require_admin)):
 @router.get("/financial/overview")
 async def financial_overview(admin: dict = Depends(require_admin)):
     db = get_db()
-    platform = await db.platform_wallet.find_one({"platform_id": "platform_001"}, {"_id": 0})
-    total_commissions = round(platform.get("balance", 0.0) if platform else 0.0, 2)
+    total_commissions = await _commission_total(db)
     payouts = await db.withdrawal_requests.aggregate(
         [
             {"$match": {"status": {"$in": ["PAID", "PROCESSED", "APPROVED"]}}},
@@ -1310,9 +1349,9 @@ async def financial_overview(admin: dict = Depends(require_admin)):
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     week_start = today_start - timedelta(days=7)
     month_start = today_start.replace(day=1)
-    today_comm = await _sum_amount(db, {"type": "COMMISSION", "created_at": {"$gte": today_start}})
-    week_comm = await _sum_amount(db, {"type": "COMMISSION", "created_at": {"$gte": week_start}})
-    month_comm = await _sum_amount(db, {"type": "COMMISSION", "created_at": {"$gte": month_start}})
+    today_comm = await _commission_total(db, today_start)
+    week_comm = await _commission_total(db, week_start)
+    month_comm = await _commission_total(db, month_start)
     active_models = await db.creator_profiles.count_documents({"is_approved": True})
     total_calls = await db.call_records.count_documents({"status": {"$in": ["ENDED", "ENDED_INSUFFICIENT_BALANCE"]}})
     return {
@@ -1359,7 +1398,9 @@ async def financial_commissions(
     admin: dict = Depends(require_admin),
 ):
     db = get_db()
-    query: dict = {"type": "COMMISSION"}
+    query: dict = {
+        "type": {"$in": ["CALL_COMMISSION", "GIFT_COMMISSION", "CHAT_COMMISSION"]}
+    }
     if start_date or end_date:
         date_query: dict = {}
         if start_date:
@@ -1367,14 +1408,28 @@ async def financial_commissions(
         if end_date:
             date_query["$lte"] = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
         query["created_at"] = date_query
-    rows = await db.transactions.aggregate(
+    rows = await db.platform_commissions.aggregate(
         [
             {"$match": query},
+            # One row per billed minute, so a call is counted at its first minute.
             {
                 "$group": {
-                    "_id": "$metadata.model_id",
+                    "_id": "$user_id",
                     "total_commission": {"$sum": "$amount"},
-                    "total_calls": {"$sum": 1},
+                    "total_calls": {
+                        "$sum": {
+                            "$cond": [
+                                {
+                                    "$and": [
+                                        {"$eq": ["$type", "CALL_COMMISSION"]},
+                                        {"$eq": ["$minute", 1]},
+                                    ]
+                                },
+                                1,
+                                0,
+                            ]
+                        }
+                    },
                 }
             },
             {"$sort": {"total_commission": -1}},
@@ -1447,32 +1502,45 @@ async def financial_analytics(period: str = "month", admin: dict = Depends(requi
     db = get_db()
     now = datetime.now(timezone.utc)
     if period == "day":
-        start = now - timedelta(days=30)
-        fmt = {"$dateToString": {"format": "%Y-%m-%d", "date": "$created_at"}}
+        start, fmt = now - timedelta(days=30), "%Y-%m-%d"
     elif period == "week":
-        start = now - timedelta(weeks=12)
-        fmt = {"$dateToString": {"format": "%Y-W%V", "date": "$created_at"}}
+        start, fmt = now - timedelta(weeks=12), "%G-W%V"
     else:
-        start = now - timedelta(days=365)
-        fmt = {"$dateToString": {"format": "%Y-%m", "date": "$created_at"}}
-    rows = await db.transactions.aggregate(
-        [
-            {"$match": {"type": "COMMISSION", "created_at": {"$gte": start}}},
-            {
-                "$group": {
-                    "_id": fmt,
-                    "total_commission": {"$sum": "$amount"},
-                    "count": {"$sum": 1},
-                }
-            },
-            {"$sort": {"_id": 1}},
-        ]
-    ).to_list(100)
+        start, fmt = now - timedelta(days=365), "%Y-%m"
+
+    async def series(collection, match: dict, field: str, date: str) -> list[dict]:
+        return await collection.aggregate(
+            [
+                {"$match": {**match, date: {"$gte": start}}},
+                {
+                    "$group": {
+                        "_id": {"$dateToString": {"format": fmt, "date": f"${date}"}},
+                        "total": {"$sum": f"${field}"},
+                        "count": {"$sum": 1},
+                    }
+                },
+            ]
+        ).to_list(400)
+
+    totals: dict[str, dict] = {}
+    for row in [
+        *await series(db.platform_commissions, {}, "amount", "created_at"),
+        *await series(
+            db.withdrawal_requests, _PAID_WITHDRAWALS, "platform_commission_amount", "paid_at"
+        ),
+    ]:
+        entry = totals.setdefault(row["_id"], {"commission": 0.0, "transactions": 0})
+        entry["commission"] += float(row["total"] or 0)
+        entry["transactions"] += row["count"]
     return {
         "success": True,
         "analytics": [
-            {"period": r["_id"], "commission": round(r["total_commission"], 2), "transactions": r["count"]}
-            for r in rows
+            {
+                "period": key,
+                "commission": round(totals[key]["commission"], 2),
+                "transactions": totals[key]["transactions"],
+            }
+            for key in sorted(totals)
         ],
     }
 
@@ -1782,3 +1850,136 @@ async def admin_chat_thread(conversation_id: str, admin: dict = Depends(require_
     from app.services import chat_service
 
     return await chat_service.admin_thread(conversation_id)
+
+
+# ── User reports ─────────────────────────────────────────────────────────────
+
+
+async def _people(db, ids: set) -> dict[str, dict]:
+    ids = [i for i in ids if i]
+    if not ids:
+        return {}
+    rows = await db.users.find(
+        {"user_id": {"$in": ids}},
+        {
+            "_id": 0,
+            "user_id": 1,
+            "name": 1,
+            "phone": 1,
+            "user_type": 1,
+            "is_suspended": 1,
+            "deleted": 1,
+        },
+    ).to_list(len(ids))
+    return {row["user_id"]: row for row in rows}
+
+
+@router.get("/reports")
+async def list_reports(admin: dict = Depends(require_admin)):
+    db = get_db()
+    # Older reports have no status; they were never looked at. Open ones come
+    # first so that handled reports cannot push them out of the list.
+    reports = await db.reports.find({"status": {"$ne": "RESOLVED"}}, {"_id": 0}).sort(
+        "created_at", -1
+    ).to_list(300)
+    reports += await db.reports.find({"status": "RESOLVED"}, {"_id": 0}).sort(
+        "created_at", -1
+    ).to_list(100)
+    people = await _people(
+        db, {r.get("reporter_id") for r in reports} | {r.get("reported_id") for r in reports}
+    )
+    counts = await db.reports.aggregate(
+        [
+            {"$match": {"reported_id": {"$in": [r.get("reported_id") for r in reports]}}},
+            {"$group": {"_id": "$reported_id", "count": {"$sum": 1}}},
+        ]
+    ).to_list(500)
+    totals = {row["_id"]: row["count"] for row in counts}
+    return {
+        "success": True,
+        "reports": [
+            {
+                **r,
+                "status": r.get("status") or "OPEN",
+                "reporter": people.get(r.get("reporter_id")),
+                "reported": people.get(r.get("reported_id")),
+                "reports_against": totals.get(r.get("reported_id"), 1),
+            }
+            for r in reports
+        ],
+    }
+
+
+@router.post("/reports/{report_id}/resolve")
+async def resolve_report(report_id: str, admin: dict = Depends(require_admin)):
+    result = await get_db().reports.update_many(
+        {"report_id": report_id},
+        {
+            "$set": {
+                "status": "RESOLVED",
+                "resolved_at": datetime.now(timezone.utc),
+                "resolved_by": admin["user_id"],
+            }
+        },
+    )
+    if not result.matched_count:
+        raise HTTPException(404, "Report not found")
+    await _audit(admin["user_id"], "resolve_report", {"report_id": report_id})
+    return {"success": True}
+
+
+# ── Account deletion requests ────────────────────────────────────────────────
+
+
+@router.get("/deletion-requests")
+async def list_deletion_requests(admin: dict = Depends(require_admin)):
+    db = get_db()
+    requests = await db.account_deletion_requests.find({"status": "PENDING"}, {"_id": 0}).sort(
+        "created_at", 1
+    ).to_list(300)
+    requests += await db.account_deletion_requests.find(
+        {"status": {"$ne": "PENDING"}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(100)
+    ids = [r.get("user_id") for r in requests]
+    people = await _people(db, set(ids))
+    wallets = {
+        w["user_id"]: w
+        for w in await db.wallets.find(
+            {"user_id": {"$in": ids}},
+            {"_id": 0, "user_id": 1, "balance": 1, "earnings_balance": 1},
+        ).to_list(len(ids) or 1)
+    }
+    return {
+        "success": True,
+        "requests": [
+            {
+                **r,
+                "user": people.get(r.get("user_id")),
+                "balance": round(float(wallets.get(r.get("user_id"), {}).get("balance") or 0), 2),
+                "earnings_balance": round(
+                    float(wallets.get(r.get("user_id"), {}).get("earnings_balance") or 0), 2
+                ),
+            }
+            for r in requests
+        ],
+    }
+
+
+@router.post("/deletion-requests/{request_id}/approve")
+async def approve_deletion(request_id: str, admin: dict = Depends(require_admin)):
+    from app.services import account_deletion_service
+
+    user_id = await account_deletion_service.approve(request_id, admin["user_id"])
+    await _audit(
+        admin["user_id"], "delete_account", {"request_id": request_id, "user_id": user_id}
+    )
+    return {"success": True}
+
+
+@router.post("/deletion-requests/{request_id}/reject")
+async def reject_deletion(request_id: str, admin: dict = Depends(require_admin)):
+    from app.services import account_deletion_service
+
+    await account_deletion_service.reject(request_id, admin["user_id"])
+    await _audit(admin["user_id"], "reject_deletion", {"request_id": request_id})
+    return {"success": True}

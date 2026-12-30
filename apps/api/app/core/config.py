@@ -21,6 +21,10 @@ class Settings(BaseSettings):
 
     cors_origins: str = "*"
     socketio_cors_origins: str = "*"
+    # App builds before 1.2.0 connect the socket with a bare user id, which lets
+    # anyone impersonate anyone. Turn this on only while those builds are being
+    # replaced; every connection made that way is unauthenticated.
+    allow_legacy_socket_auth: bool = False
 
     environment: str = "development"
     allow_admin_bootstrap: bool = True

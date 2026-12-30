@@ -36,6 +36,7 @@ import {
 import { endCallKeepCall } from "../src/services/CallKeepService";
 import { playRingtone, stopRingtone } from "../src/services/ringtone";
 import { useSecureCallScreen } from "../src/hooks/useSecureCallScreen";
+import { setReceivedCallOnScreen } from "../src/services/incomingCallLaunch";
 import { GiftBurst, GiftFx } from "../src/components/GiftBurst";
 import { PrimaryButton } from "../src/components/PrimaryButton";
 
@@ -130,6 +131,7 @@ export default function CallScreen() {
   const graceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveRef = useRef(false);
   const duplicateMount = useRef(false);
+  const onAcceptedRef = useRef<((payload?: any) => void) | null>(null);
 
   const { setBilling, setLowBalance, lowBalance, totalBilled, balance, setActiveCall, reset } =
     useCallStore();
@@ -280,6 +282,8 @@ export default function CallScreen() {
     if (endingRef.current) return;
     endingRef.current = true;
     clearTimers();
+    // Before navigating: the next screen must not show on a locked phone.
+    if (role === "receiver") setReceivedCallOnScreen(false);
     liveRef.current = false;
     setIsLive(false);
     await stopRingtone();
@@ -459,6 +463,7 @@ export default function CallScreen() {
 
   useEffect(() => {
     if (duplicateMount.current) return;
+    if (role === "receiver") setReceivedCallOnScreen(true);
     setActiveCall(callId);
     socketService.joinCall(callId);
 
@@ -559,6 +564,7 @@ export default function CallScreen() {
       pushGiftFx(Number(p.amount || 0), "sent");
     };
 
+    onAcceptedRef.current = onAccepted;
     socketService.on("call_accepted", onAccepted);
     socketService.on("call_rejected", onRejected);
     socketService.on("call_missed", onMissed);
@@ -590,6 +596,8 @@ export default function CallScreen() {
       socketService.off("call_low_balance_warning", onLow);
       socketService.off("gift_received", onGiftReceived);
       socketService.off("gift_sent", onGiftSent);
+      onAcceptedRef.current = null;
+      if (role === "receiver") setReceivedCallOnScreen(false);
       clearTimers();
       stopRingtone();
     };
@@ -676,7 +684,13 @@ export default function CallScreen() {
           await leave({ review: false });
           return;
         }
-        // ACCEPTED/LIVE arrive via the socket; nothing to do here.
+        // Normally the socket reports this first, and a second report is
+        // ignored. Without it, a caller whose socket dropped would keep ringing
+        // while the creator waits alone in the call.
+        if (call.call_id === callId && call.status === "ACCEPTED" && res.data?.agora) {
+          onAcceptedRef.current?.({ agora: res.data.agora });
+          return;
+        }
       } catch {
         /* transient; keep polling */
       }

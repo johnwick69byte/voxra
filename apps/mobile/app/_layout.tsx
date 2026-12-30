@@ -29,7 +29,13 @@ import { useChatStore } from "../src/store/chatStore";
 import { isChatThreadOpen } from "../src/services/activeChat";
 import { ensureAllPermissions } from "../src/services/permissions";
 import { openCallScreen, buildCallParamsFromActive } from "../src/services/callNavigation";
-import { consumeIncomingLaunch, dismissIncomingCallUi } from "../src/services/incomingCallLaunch";
+import {
+  consumeIncomingLaunch,
+  dismissIncomingCallUi,
+  setIncomingCallReady,
+  setReceivedCallOnScreen,
+} from "../src/services/incomingCallLaunch";
+import { promptFullScreenCalls } from "../src/services/fullScreenCallPrompt";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -94,6 +100,7 @@ export default function RootLayout() {
       // no-op when the permission is already held, so this never re-prompts.
       await ensureAllPermissions();
       await registerDevicePushToken();
+      if (user.user_type === "creator") await promptFullScreenCalls();
     })();
 
     /**
@@ -120,6 +127,7 @@ export default function RootLayout() {
           /* already handled */
         }
         await cancelCallNotification(callId);
+        dismissIncomingCallUi(callId);
         clearPendingCall(callId).catch(() => {});
         setIncoming(null);
         useCallStore.getState().setIncomingOpen(null);
@@ -159,7 +167,12 @@ export default function RootLayout() {
             ) {
               const params = buildCallParamsFromActive(active);
               if (params) openCallScreen(params);
+            } else if (opts?.action === "accept") {
+              // Accepted from the lock screen just as the call ended.
+              setReceivedCallOnScreen(false);
+              Toast.show({ type: "info", text1: "This call has ended" });
             }
+            dismissIncomingCallUi(callId);
             return;
           }
           // Merge the fresh server record over the push payload, keeping the
@@ -180,7 +193,7 @@ export default function RootLayout() {
       store.setIncomingOpen(callId);
       setIncoming(effective);
       // The in-app screen is now the only UI. Drop the lock-screen activity.
-      dismissIncomingCallUi();
+      dismissIncomingCallUi(callId);
       // Clean up any legacy Notifee notification/persisted payload. Do not
       // await: the incoming screen must appear immediately.
       cancelCallNotification(callId).catch(() => {});
@@ -206,7 +219,7 @@ export default function RootLayout() {
 
     const onCancelNotif = async (payload: any) => {
       await cancelCallNotification(payload?.call_id);
-      dismissIncomingCallUi();
+      dismissIncomingCallUi(payload?.call_id);
       clearPendingCall(payload?.call_id).catch(() => {});
       setIncoming(null);
       // Release the slot so a subsequent call for the same id can open again.
@@ -238,6 +251,9 @@ export default function RootLayout() {
       });
     };
 
+    // From here a ring can be shown in the app, so the native side may hand
+    // it over.
+    setIncomingCallReady(true);
     socketService.on("incoming_call", onIncoming);
     socketService.on("chat_message", onChatMessage);
     socketService.on("cancel_call_notification", onCancelNotif);
@@ -319,6 +335,13 @@ export default function RootLayout() {
           /* offline: the fresh persisted payload is the best available state */
         }
 
+        // Accept can be tapped while that request was in flight.
+        const lateLaunch = await consumeIncomingLaunch();
+        if (lateLaunch?.action === "accept" && lateLaunch.call_id) {
+          await openIncoming(lateLaunch, { action: "accept", verify: true });
+          return;
+        }
+
         const call = activeData?.call;
         const role = activeData?.role;
         if (call) {
@@ -347,6 +370,7 @@ export default function RootLayout() {
     })();
 
     return () => {
+      setIncomingCallReady(false);
       unsubscribeRoute();
       unsubscribeNav();
       onAppState.remove();

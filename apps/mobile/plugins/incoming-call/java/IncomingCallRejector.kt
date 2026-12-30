@@ -7,29 +7,47 @@ import java.net.URL
 
 object IncomingCallRejector {
     private const val DEFAULT_API = "https://voxra-dkfe.onrender.com/api"
+    private const val ATTEMPTS = 2
 
-    fun reject(data: Map<String, String>) {
-        val callId = data["call_id"] ?: return
-        val token = data["decline_token"] ?: return
-        val base = (data["api_base"] ?: DEFAULT_API).trimEnd('/')
+    fun reject(data: Map<String, String>, done: () -> Unit) {
+        val callId = data["call_id"]
+        val token = data["decline_token"]
+        if (callId.isNullOrEmpty() || token.isNullOrEmpty()) {
+            done()
+            return
+        }
+        // A server without BACKEND_URL sends its localhost default.
+        val base = (data["api_base"]?.takeIf { it.startsWith("https://") } ?: DEFAULT_API).trimEnd('/')
         Thread {
-            var connection: HttpURLConnection? = null
             try {
-                connection = (URL("$base/calls/$callId/reject-token").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    doOutput = true
-                    connectTimeout = 8000
-                    readTimeout = 8000
+                for (attempt in 1..ATTEMPTS) {
+                    if (post("$base/calls/$callId/reject-token", token)) break
                 }
-                val body = JSONObject().put("decline_token", token).toString()
-                connection.outputStream.use { it.write(body.toByteArray()) }
-                connection.responseCode
-            } catch (error: Exception) {
-                Log.w("IncomingCall", "decline failed", error)
             } finally {
-                connection?.disconnect()
+                done()
             }
         }.start()
+    }
+
+    private fun post(url: String, token: String): Boolean {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                doOutput = true
+                connectTimeout = 4000
+                readTimeout = 4000
+            }
+            val body = JSONObject().put("decline_token", token).toString()
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            // A 4xx will not change on a retry; only server errors might.
+            connection.responseCode < 500
+        } catch (error: Exception) {
+            Log.w("IncomingCall", "decline failed", error)
+            false
+        } finally {
+            connection?.disconnect()
+        }
     }
 }

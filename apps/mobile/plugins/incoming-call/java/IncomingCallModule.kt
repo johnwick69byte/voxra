@@ -1,5 +1,6 @@
 package com.simple_talk.app
 
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -14,8 +15,29 @@ class IncomingCallModule(reactContext: ReactApplicationContext) :
         promise.resolve(IncomingCallLaunchStore.consume())
     }
 
+    /** A null call id dismisses whichever call is ringing. */
     @ReactMethod
-    fun dismiss() {
-        IncomingCallNotifier.dismiss(reactApplicationContext, IncomingCallNotifier.activeCallId)
+    fun dismiss(callId: String?) {
+        IncomingCallNotifier.dismiss(reactApplicationContext, callId)
+    }
+
+    @ReactMethod
+    fun setReady(ready: Boolean) {
+        IncomingCallAppState.setJsReady(ready)
+    }
+
+    @ReactMethod
+    fun setInCall(inCall: Boolean) {
+        IncomingCallAppState.setInCall(inCall)
+    }
+
+    @ReactMethod
+    fun canUseFullScreen(promise: Promise) {
+        promise.resolve(IncomingCallNotifier.canUseFullScreen(reactApplicationContext))
+    }
+
+    @ReactMethod
+    fun openFullScreenSettings() {
+        IncomingCallNotifier.openFullScreenSettings(reactApplicationContext)
     }
 }

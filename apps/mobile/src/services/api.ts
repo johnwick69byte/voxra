@@ -53,6 +53,7 @@ export const creatorsAPI = {
   toggleDnd: () => api.post("/profile/dnd"),
   pushToken: (device_push_token: string, platform: string) =>
     api.post("/profile/push-token", { device_push_token, platform }),
+  removePushToken: () => api.delete("/profile/push-token", { timeout: 4000 }),
   addImage: (image_base64: string) => api.post("/profile/images", { image_base64 }),
   deleteImage: (image_url: string) => api.delete("/profile/images", { data: { image_url } }),
   startVerification: () => api.post("/profile/verification/start"),

@@ -189,11 +189,14 @@ class TestKilledAppCall:
         assert "emitCallRoute" in call_branch
         assert "displayNotification" not in call_branch
 
-    def test_incoming_channel_is_v2_with_custom_sound(self):
-        src = read("src/services/notificationChannels.ts")
-        assert 'CHANNEL_INCOMING_CALLS = "incoming_calls_v2"' in src
-        assert 'INCOMING_CALL_SOUND = "sound_effect"' in src
-        assert "AndroidImportance.MAX" in src
+    def test_incoming_channel_rings_with_custom_sound(self):
+        """One owner for the channel: the native code, which runs before JS."""
+        native = read("plugins/incoming-call/java/IncomingCallNotifier.kt")
+        assert 'CHANNEL_ID = "incoming_calls_v3"' in native
+        assert "R.raw.sound_effect" in native
+        assert "IMPORTANCE_HIGH" in native
+        assert "USAGE_NOTIFICATION_RINGTONE" in native
+        assert "incoming_calls" not in read("src/services/notificationChannels.ts")
 
     def test_custom_sound_is_copied_into_native_builds(self):
         plugin = read("plugins/withNotificationSound.js")

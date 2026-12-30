@@ -21,8 +21,8 @@ const SOUND_SOURCE = path.join(__dirname, "..", "assets", "sounds", SOUND_FILE);
  * not exist in git. Copying the file by hand would be lost on the next build.
  *
  * Android channel sounds are immutable once the channel is created. If the
- * sound ever changes, bump `CHANNEL_INCOMING_CALLS` in
- * src/services/notificationChannels.ts instead of editing the channel in place.
+ * sound ever changes, bump `CHANNEL_ID` in
+ * incoming-call/java/IncomingCallNotifier.kt instead of editing the channel in place.
  */
 const withNotificationSound = (config) => {
   config = withDangerousMod(config, [

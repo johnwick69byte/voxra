@@ -1,32 +1,24 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  View,
-  StyleSheet,
-  Image,
-  Alert,
-  Dimensions,
-  ScrollView,
-  FlatList,
-  Pressable,
-  Modal,
-} from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, FlatList, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { socketService } from "../../src/services/socket";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import Animated, { FadeInDown } from "react-native-reanimated";
 import Toast from "react-native-toast-message";
-import { creatorsAPI, moderationAPI, chatAPI } from "../../src/services/api";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { socketService } from "../../src/services/socket";
+import { creatorsAPI, moderationAPI } from "../../src/services/api";
 import { useAuthStore } from "../../src/store/authStore";
 import { StatusDot } from "../../src/components/StatusDot";
-import { PrimaryButton } from "../../src/components/PrimaryButton";
-import { AppText } from "../../src/components/ui";
-import { theme } from "../../src/theme/tokens";
+import { PhotoViewer } from "../../src/components/creator/PhotoViewer";
+import { AppText, ErrorState, IconButton, ListRow, Photo, Sheet, Skeleton } from "../../src/components/ui";
+import { useOpenChat } from "../../src/hooks/useOpenChat";
 import { useStartCall } from "../../src/hooks/useStartCall";
+import { useWalletBalance } from "../../src/hooks/useWalletBalance";
+import { tapFeedback } from "../../src/utils/haptics";
+import { rupees } from "../../src/utils/money";
+import { theme } from "../../src/theme/tokens";
 
 const LAST_RATE_KEY = "last_viewed_audio_rate";
-const H = Dimensions.get("window").height;
-const W = Dimensions.get("window").width;
 
 const REPORT_REASONS = [
   "Inappropriate content",
@@ -40,27 +32,37 @@ export default function CreatorProfile() {
   const { id, fromChat } = useLocalSearchParams<{ id: string; fromChat?: string }>();
   const router = useRouter();
   const [creator, setCreator] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [viewing, setViewing] = useState<number | null>(null);
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const heroHeight = Math.min(height * 0.52, 480);
+  const hero = useRef<FlatList<string>>(null);
   const [photoIdx, setPhotoIdx] = useState(0);
   const viewer = useAuthStore((s) => s.user);
   const canChat = viewer?.user_type !== "creator" && viewer?.user_id !== id;
-  const [chatBusy, setChatBusy] = useState(false);
+  const balance = useWalletBalance(canChat);
+  const { openChat, busy: chatBusy } = useOpenChat();
   const [followBusy, setFollowBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
 
-  const load = async () => {
-    const r = await creatorsAPI.get(String(id));
-    const c = r.data.creator;
-    setCreator(c);
-    if (c?.audio_rate_per_minute) {
-      AsyncStorage.setItem(LAST_RATE_KEY, String(c.audio_rate_per_minute));
+  const load = useCallback(async () => {
+    setFailed(false);
+    try {
+      const c = (await creatorsAPI.get(String(id))).data.creator;
+      setCreator(c);
+      if (c?.audio_rate_per_minute) {
+        AsyncStorage.setItem(LAST_RATE_KEY, String(c.audio_rate_per_minute)).catch(() => {});
+      }
+    } catch {
+      setFailed(true);
     }
-  };
+  }, [id]);
 
   useEffect(() => {
-    load().catch(() => {});
-  }, [id]);
+    load();
+  }, [load]);
 
   // Reflect call state live: while this screen is open the creator can go
   // BUSY (someone rings them) or back to ACTIVE (call ends).
@@ -88,7 +90,7 @@ export default function CreatorProfile() {
   const { startCall: placeCall, busy } = useStartCall();
   const startCall = (callType: "AUDIO" | "VIDEO") => {
     if (unavailable) return;
-    placeCall({ creatorId: String(id), name: creator?.name, callType });
+    placeCall({ creatorId: String(id), name: creator?.name, picture: photos[0], callType });
   };
 
   const unavailable = creator && ["DND", "BUSY"].includes(creator.status);
@@ -97,6 +99,7 @@ export default function CreatorProfile() {
 
   const toggleFollow = async () => {
     if (!creator || followBusy) return;
+    tapFeedback();
     setFollowBusy(true);
     const next = !isFollowing;
     setCreator((c: any) => ({ ...c, is_following: next }));
@@ -116,36 +119,15 @@ export default function CreatorProfile() {
     }
   };
 
-  const startChat = async () => {
-    if (!canChat || chatBusy || !id) return;
+  const startChat = () => {
     // Opened from this creator's chat: go back to it, not to a second copy.
-    if (fromChat && router.canGoBack()) {
-      router.back();
-      return;
-    }
-    setChatBusy(true);
-    try {
-      const res = await chatAPI.open(String(id));
-      const conversationId = res.data?.conversation?.conversation_id;
-      if (!conversationId) throw new Error("Chat was not created");
-      router.push({
-        pathname: "/chat/[conversationId]",
-        params: {
-          conversationId,
-          peerId: String(id),
-          peerName: creator?.name || "",
-          peerPicture: photos[0] || "",
-        },
-      });
-    } catch (e: any) {
-      Toast.show({
-        type: "error",
-        text1: "Cannot open chat",
-        text2: e?.response?.data?.detail || e.message,
-      });
-    } finally {
-      setChatBusy(false);
-    }
+    if (fromChat && router.canGoBack()) router.back();
+    else openChat({ id: String(id), name: creator?.name, picture: photos[0] });
+  };
+
+  const showPhoto = (index: number) => {
+    setPhotoIdx(index);
+    hero.current?.scrollToOffset({ offset: index * width, animated: true });
   };
 
   const block = () => {
@@ -178,96 +160,142 @@ export default function CreatorProfile() {
     }
   };
 
+  const backButton = (
+    <IconButton
+      icon="chevron-back"
+      label="Back"
+      onPress={() => router.back()}
+      color="#fff"
+      style={{ ...styles.fab, left: 16, top: insets.top + 10 }}
+    />
+  );
+
   if (!creator) {
     return (
       <View style={styles.wrap}>
-        <AppText color={theme.colors.textMuted} style={{ margin: 24 }}>
-          Loading…
-        </AppText>
+        {backButton}
+        {failed ? (
+          <View style={{ marginTop: height * 0.25 }}>
+            <ErrorState message="Could not load this profile." onRetry={load} />
+          </View>
+        ) : (
+          <>
+            <Skeleton height={heroHeight} radius={0} />
+            <View style={[styles.body, { gap: 14 }]}>
+              <Skeleton height={32} width="55%" />
+              <Skeleton height={16} width="30%" />
+              <Skeleton height={14} />
+              <Skeleton height={14} width="80%" />
+            </View>
+          </>
+        )}
       </View>
     );
   }
 
+  const audioRate = Number(creator.audio_rate_per_minute) || 0;
+  const videoRate = Number(creator.video_rate_per_minute) || 0;
+  const minutes = (rate: number) => (balance != null && rate > 0 ? Math.floor(balance / rate) : 0);
+  const cheapest = Math.min(audioRate || Infinity, videoRate || Infinity);
+
   return (
     <View style={styles.wrap}>
-      <Pressable onPress={() => router.back()} style={styles.backFab} hitSlop={8}>
-        <Ionicons name="chevron-back" size={22} color="#fff" />
-      </Pressable>
-      <Pressable onPress={() => setMenuOpen(true)} style={styles.menuFab} hitSlop={8}>
-        <Ionicons name="ellipsis-vertical" size={20} color="#fff" />
-      </Pressable>
+      {backButton}
+      <IconButton
+        icon="ellipsis-vertical"
+        label="Report or block"
+        onPress={() => setMenuOpen(true)}
+        color="#fff"
+        style={{ ...styles.fab, right: 16, top: insets.top + 10 }}
+      />
 
-      <ScrollView contentContainerStyle={{ paddingBottom: 130 }} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 210 + insets.bottom }} showsVerticalScrollIndicator={false}>
         {photos.length ? (
           <FlatList
+            ref={hero}
             data={photos}
             horizontal
             pagingEnabled
             showsHorizontalScrollIndicator={false}
             keyExtractor={(uri, i) => `${uri}-${i}`}
-            onMomentumScrollEnd={(e) => {
-              const idx = Math.round(e.nativeEvent.contentOffset.x / W);
-              setPhotoIdx(idx);
-            }}
-            renderItem={({ item }) => <Image source={{ uri: item }} style={styles.hero} />}
-            style={{ height: Math.min(H * 0.5, 440) }}
+            getItemLayout={(_d, i) => ({ length: width, offset: width * i, index: i })}
+            onMomentumScrollEnd={(e) => setPhotoIdx(Math.round(e.nativeEvent.contentOffset.x / width))}
+            renderItem={({ item, index }) => (
+              <Pressable
+                onPress={() => setViewing(index)}
+                accessibilityRole="imagebutton"
+                accessibilityLabel={`Photo ${index + 1} of ${photos.length}. Open full screen`}
+              >
+                <Photo uri={item} style={{ width, height: heroHeight }} iconSize={80} />
+              </Pressable>
+            )}
+            style={{ height: heroHeight }}
           />
         ) : (
-          <View style={styles.heroFallback}>
-            <Ionicons name="person" size={72} color={theme.colors.textMuted} />
-            <AppText variant="caption">No photos yet</AppText>
-          </View>
+          <Photo style={{ width, height: heroHeight }} iconSize={80} label="No photos yet" />
         )}
         {photos.length > 1 ? (
-          <View style={styles.dots}>
+          <View style={[styles.dots, { top: heroHeight - 42 }]} pointerEvents="none">
             {photos.map((_, i) => (
               <View key={i} style={[styles.dot, i === photoIdx && styles.dotOn]} />
             ))}
           </View>
         ) : null}
 
-        <Animated.View entering={FadeInDown.duration(380)} style={styles.body}>
+        <View style={styles.body}>
           <View style={styles.nameRow}>
             <View style={{ flex: 1 }}>
-              <AppText style={styles.name}>{creator.name}</AppText>
-              {creator.username ? (
-                <AppText variant="caption">@{creator.username}</AppText>
-              ) : null}
+              <View style={styles.nameLine}>
+                <AppText style={styles.name}>{creator.name}</AppText>
+                {creator.is_approved ? (
+                  <Ionicons
+                    name="checkmark-circle"
+                    size={20}
+                    color={theme.colors.brandLight}
+                    accessibilityLabel="Verified"
+                  />
+                ) : null}
+              </View>
+              {creator.username ? <AppText variant="caption">@{creator.username}</AppText> : null}
             </View>
-            <Pressable
-              onPress={toggleFollow}
-              disabled={followBusy}
-              style={[styles.followBtn, isFollowing && styles.followingBtn]}
-            >
-              <Ionicons
-                name={isFollowing ? "heart" : "heart-outline"}
-                size={16}
-                color={isFollowing ? theme.colors.error : "#fff"}
-              />
-              <AppText style={[styles.followText, isFollowing && { color: theme.colors.error }]}>
-                {isFollowing ? "Following" : "Follow"}
-              </AppText>
-            </Pressable>
+            {canChat ? (
+              <Pressable
+                onPress={toggleFollow}
+                disabled={followBusy}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isFollowing }}
+                style={[styles.followBtn, isFollowing && styles.followingBtn]}
+              >
+                <Ionicons
+                  name={isFollowing ? "notifications" : "notifications-outline"}
+                  size={16}
+                  color={isFollowing ? theme.colors.brandLight : "#fff"}
+                />
+                <AppText style={[styles.followText, isFollowing && { color: theme.colors.brandLight }]}>
+                  {isFollowing ? "Following" : "Follow"}
+                </AppText>
+              </Pressable>
+            ) : null}
           </View>
 
           <View style={styles.badgeRow}>
             <StatusDot status={creator.status} />
-            {creator.is_approved ? (
-              <View style={styles.verified}>
-                <Ionicons name="checkmark-circle" size={13} color="#fff" />
-                <AppText style={styles.verifiedText}>Verified</AppText>
-              </View>
+            {creator.avg_rating != null ? (
+              <Pressable
+                style={styles.ratingRow}
+                hitSlop={10}
+                accessibilityRole="button"
+                onPress={() =>
+                  router.push({ pathname: "/reviews", params: { id: String(id), name: creator.name || "" } })
+                }
+              >
+                <Ionicons name="star" size={15} color={theme.colors.accent} />
+                <AppText style={styles.rating}>
+                  {creator.avg_rating} ({creator.review_count})
+                </AppText>
+              </Pressable>
             ) : null}
           </View>
-
-          {!isFollowing ? (
-            <View style={styles.followHint}>
-              <Ionicons name="notifications-outline" size={15} color={theme.colors.brandLight} />
-              <AppText variant="caption" color={theme.colors.brandLight}>
-                Follow to get notified when they come online
-              </AppText>
-            </View>
-          ) : null}
 
           {creator.bio ? (
             <AppText variant="subtitle" style={{ marginTop: 14 }}>
@@ -299,48 +327,25 @@ export default function CreatorProfile() {
             ))}
           </View>
 
-          {/* Rating */}
-          {creator.avg_rating != null ? (
-            <View style={styles.ratingRow}>
-              <Ionicons name="star" size={16} color="#FFD700" />
-              <AppText style={styles.rating}>
-                {creator.avg_rating} · {creator.review_count}{" "}
-                {creator.review_count === 1 ? "review" : "reviews"}
-              </AppText>
-            </View>
-          ) : null}
-
           {/* Gallery thumbnails */}
           {photos.length > 1 ? (
             <View style={styles.galleryCard}>
-              <AppText variant="label">Gallery</AppText>
+              <AppText style={styles.section}>Photos</AppText>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, marginTop: 10 }}>
                 {photos.map((img, index) => (
                   <Pressable
                     key={`${img}-${index}`}
-                    onPress={() => setPhotoIdx(index)}
+                    onPress={() => showPhoto(index)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Show photo ${index + 1}`}
                     style={[styles.thumbWrap, photoIdx === index && styles.thumbWrapOn]}
                   >
-                    <Image source={{ uri: img }} style={styles.thumb} />
+                    <Photo uri={img} style={styles.thumb} />
                   </Pressable>
                 ))}
               </ScrollView>
             </View>
           ) : null}
-
-          {/* Call rates */}
-          <View style={styles.rates}>
-            <View style={styles.rateCard}>
-              <Ionicons name="call" size={18} color={theme.colors.brandLight} />
-              <AppText style={styles.rateVal}>₹{creator.audio_rate_per_minute}</AppText>
-              <AppText variant="caption">Audio / min</AppText>
-            </View>
-            <View style={styles.rateCard}>
-              <Ionicons name="videocam" size={18} color={theme.colors.accent} />
-              <AppText style={styles.rateVal}>₹{creator.video_rate_per_minute}</AppText>
-              <AppText variant="caption">Video / min</AppText>
-            </View>
-          </View>
 
           {/* Policy disclaimer */}
           <View style={styles.disclaimer}>
@@ -354,7 +359,7 @@ export default function CreatorProfile() {
           {(creator.recent_reviews || []).length > 0 ? (
             <View style={{ marginTop: 24 }}>
               <View style={styles.reviewHead}>
-                <AppText variant="label">Recent reviews</AppText>
+                <AppText style={styles.section}>Recent reviews</AppText>
                 <Pressable
                   onPress={() =>
                     router.push({ pathname: "/reviews", params: { id: String(id), name: creator.name || "" } })
@@ -373,137 +378,167 @@ export default function CreatorProfile() {
               ))}
             </View>
           ) : null}
-        </Animated.View>
+        </View>
       </ScrollView>
 
-      <View style={styles.sticky}>
-        {unavailable ? (
-          <AppText style={styles.unavail}>
-            {creator.status === "BUSY" ? "Creator is on another call" : "Do not disturb"}
-          </AppText>
-        ) : offline ? (
-          <AppText style={styles.unavail}>Offline — they will get a call notification</AppText>
-        ) : null}
-        {canChat ? (
-          <PrimaryButton
-            label="Chat · ₹1"
-            variant="ghost"
-            onPress={startChat}
-            loading={chatBusy}
-            style={{ marginBottom: 10 }}
-          />
-        ) : null}
-        <View style={styles.actions}>
-          <PrimaryButton
-            label={`Audio · ₹${creator.audio_rate_per_minute}`}
-            onPress={() => startCall("AUDIO")}
-            loading={busy}
-            disabled={!!unavailable || busy}
-            style={{ flex: 1, opacity: unavailable ? 0.45 : 1 }}
-          />
-          <PrimaryButton
-            label={`Video · ₹${creator.video_rate_per_minute}`}
-            onPress={() => startCall("VIDEO")}
-            loading={busy}
-            disabled={!!unavailable || busy}
-            style={{ flex: 1, opacity: unavailable ? 0.45 : 1 }}
-          />
-        </View>
-      </View>
-
-      {/* Moderation options */}
-      <Modal visible={menuOpen} transparent animationType="slide" onRequestClose={() => setMenuOpen(false)}>
-        <Pressable style={styles.backdrop} onPress={() => setMenuOpen(false)}>
-          <View style={styles.sheet}>
-            <View style={styles.sheetHandle} />
-            <Pressable
-              style={styles.sheetOption}
-              onPress={() => {
-                setMenuOpen(false);
-                setTimeout(() => setReportOpen(true), 250);
-              }}
-            >
-              <Ionicons name="flag-outline" size={22} color={theme.colors.warning} />
-              <AppText style={[styles.sheetOptionText, { color: theme.colors.warning }]}>Report user</AppText>
-            </Pressable>
-            <Pressable style={styles.sheetOption} onPress={block}>
-              <Ionicons name="ban-outline" size={22} color={theme.colors.error} />
-              <AppText style={[styles.sheetOptionText, { color: theme.colors.error }]}>Block user</AppText>
-            </Pressable>
-          </View>
-        </Pressable>
-      </Modal>
-
-      {/* Report reasons */}
-      <Modal visible={reportOpen} transparent animationType="slide" onRequestClose={() => setReportOpen(false)}>
-        <Pressable style={styles.backdrop} onPress={() => setReportOpen(false)}>
-          <View style={styles.sheet}>
-            <View style={styles.sheetHandle} />
-            <AppText style={styles.sheetTitle}>Why are you reporting?</AppText>
-            <AppText variant="caption" style={{ marginBottom: 12 }}>
-              Select a reason to help us review faster.
+      {canChat ? (
+        <View style={[styles.sticky, { paddingBottom: Math.max(insets.bottom, 12) + 8 }]}>
+          {unavailable || offline ? (
+            <AppText style={styles.unavail}>
+              {creator.status === "BUSY"
+                ? "On another call. Try again in a few minutes."
+                : creator.status === "DND"
+                  ? "Not taking calls right now."
+                  : "Offline. We'll still ring their phone."}
             </AppText>
-            {REPORT_REASONS.map((reason) => (
-              <Pressable key={reason} style={styles.sheetOption} onPress={() => submitReport(reason)}>
-                <Ionicons name="chevron-forward" size={18} color={theme.colors.textSecondary} />
-                <AppText style={styles.sheetOptionText}>{reason}</AppText>
+          ) : balance != null && cheapest !== Infinity ? (
+            balance < cheapest ? (
+              <Pressable
+                onPress={() => router.navigate("/(tabs)/wallet")}
+                style={styles.covers}
+                accessibilityRole="button"
+              >
+                <AppText style={styles.coversText}>{rupees(Math.floor(balance))} in your wallet.</AppText>
+                <AppText style={styles.coversAction}>Add money to call</AppText>
               </Pressable>
-            ))}
+            ) : (
+              <AppText style={[styles.coversText, styles.covers]}>
+                Your balance covers about {minutes(audioRate)} min of audio
+                {minutes(videoRate) > 0 ? ` or ${minutes(videoRate)} min of video` : ""}
+              </AppText>
+            )
+          ) : null}
+          <View style={styles.actions}>
+            <Action
+              icon="chatbubble-ellipses"
+              label="Chat"
+              sub="₹1 a message"
+              quiet
+              busy={chatBusy}
+              onPress={startChat}
+            />
+            {unavailable ? (
+              <Action
+                icon={isFollowing ? "checkmark" : "notifications"}
+                label={isFollowing ? "We'll notify you" : "Notify me"}
+                sub="when they come online"
+                wide
+                busy={followBusy || isFollowing}
+                onPress={toggleFollow}
+              />
+            ) : (
+              <>
+                <Action
+                  icon="call"
+                  label="Audio"
+                  sub={`${rupees(audioRate)}/min`}
+                  busy={busy}
+                  onPress={() => startCall("AUDIO")}
+                />
+                <Action
+                  icon="videocam"
+                  label="Video"
+                  sub={`${rupees(videoRate)}/min`}
+                  busy={busy}
+                  onPress={() => startCall("VIDEO")}
+                />
+              </>
+            )}
           </View>
-        </Pressable>
-      </Modal>
+          {offline && !isFollowing ? (
+            <Pressable onPress={toggleFollow} style={styles.notify} accessibilityRole="button">
+              <Ionicons name="notifications-outline" size={16} color={theme.colors.brandLight} />
+              <AppText style={styles.coversAction}>Notify me when they come online</AppText>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      <PhotoViewer
+        photos={photos}
+        index={viewing}
+        onClose={(last) => {
+          setViewing(null);
+          showPhoto(last);
+        }}
+      />
+
+      <Sheet visible={menuOpen} onClose={() => setMenuOpen(false)}>
+        <ListRow
+          left={<Ionicons name="flag-outline" size={22} color={theme.colors.accent} />}
+          title={`Report ${creator.name || "this person"}`}
+          onPress={() => {
+            setMenuOpen(false);
+            // iOS cannot open a second sheet until the first has closed.
+            setTimeout(() => setReportOpen(true), 350);
+          }}
+        />
+        <ListRow
+          left={<Ionicons name="ban-outline" size={22} color="#F87171" />}
+          title={`Block ${creator.name || "this person"}`}
+          titleColor="#F87171"
+          onPress={block}
+        />
+      </Sheet>
+      <Sheet
+        visible={reportOpen}
+        onClose={() => setReportOpen(false)}
+        title="Why are you reporting?"
+        subtitle="Our team reviews every report."
+      >
+        {REPORT_REASONS.map((reason) => (
+          <ListRow key={reason} title={reason} onPress={() => submitReport(reason)} />
+        ))}
+      </Sheet>
     </View>
+  );
+}
+
+function Action({
+  icon,
+  label,
+  sub,
+  onPress,
+  busy,
+  quiet,
+  wide,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  sub: string;
+  onPress: () => void;
+  busy?: boolean;
+  quiet?: boolean;
+  wide?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={busy}
+      accessibilityRole="button"
+      accessibilityLabel={`${label}, ${sub}`}
+      style={({ pressed }) => [
+        styles.action,
+        wide && { flex: 2 },
+        quiet && styles.actionQuiet,
+        (pressed || busy) && { opacity: 0.65 },
+      ]}
+    >
+      <View style={styles.actionTop}>
+        <Ionicons name={icon} size={18} color="#fff" />
+        <AppText style={styles.actionLabel}>{label}</AppText>
+      </View>
+      <AppText style={styles.actionSub}>{sub}</AppText>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: theme.colors.background },
-  backFab: {
-    position: "absolute",
-    top: 48,
-    left: 16,
-    zIndex: 10,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "rgba(7,13,12,0.7)",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.2)",
-  },
-  menuFab: {
-    position: "absolute",
-    top: 48,
-    right: 16,
-    zIndex: 10,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "rgba(7,13,12,0.7)",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.2)",
-  },
-  hero: { width: W, height: Math.min(H * 0.5, 440), backgroundColor: theme.colors.brandDark },
-  heroFallback: {
-    width: W,
-    height: Math.min(H * 0.5, 440),
-    backgroundColor: theme.colors.brandDark,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-  },
-  dots: {
-    flexDirection: "row",
-    justifyContent: "center",
-    gap: 6,
-    marginTop: -18,
-    marginBottom: 8,
-  },
+  fab: { position: "absolute", zIndex: 10, backgroundColor: "rgba(7,13,12,0.6)", borderColor: "rgba(255,255,255,0.2)" },
+  dots: { position: "absolute", left: 0, right: 0, flexDirection: "row", justifyContent: "center", gap: 6 },
   dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: "rgba(255,255,255,0.45)" },
-  dotOn: { backgroundColor: theme.colors.onBrand },
+  dotOn: { backgroundColor: "#fff" },
   body: {
     padding: 24,
     marginTop: -20,
@@ -512,9 +547,13 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 28,
   },
   nameRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  nameLine: { flexDirection: "row", alignItems: "center", gap: 8 },
+  section: { fontFamily: theme.font.bodyBold, fontSize: 17, lineHeight: 24 },
   name: {
+    flexShrink: 1,
     fontFamily: theme.font.display,
     fontSize: 30,
+    lineHeight: 40,
     color: theme.colors.text,
     letterSpacing: -0.6,
   },
@@ -527,20 +566,9 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.full,
     backgroundColor: theme.colors.brand,
   },
-  followingBtn: { backgroundColor: "rgba(239,68,68,0.12)" },
+  followingBtn: { backgroundColor: "rgba(45,212,191,0.14)" },
   followText: { fontFamily: theme.font.bodyBold, color: "#fff", fontSize: 14 },
   badgeRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 12 },
-  verified: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-    backgroundColor: theme.colors.success,
-  },
-  verifiedText: { color: "#fff", fontFamily: theme.font.bodyBold, fontSize: 11 },
-  followHint: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 12 },
   tags: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 16 },
   tag: {
     flexDirection: "row",
@@ -555,16 +583,9 @@ const styles = StyleSheet.create({
   },
   tagCategory: { borderColor: "rgba(45,212,191,0.4)" },
   tagText: { fontFamily: theme.font.bodySemi, fontSize: 12, color: theme.colors.textSecondary },
-  ratingRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 16 },
-  rating: { fontFamily: theme.font.bodyBold, color: theme.colors.accentDeep },
-  galleryCard: {
-    marginTop: 20,
-    padding: 16,
-    borderRadius: 16,
-    backgroundColor: theme.colors.surface,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
+  ratingRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+  rating: { fontFamily: theme.font.bodyBold, fontSize: 14, color: theme.colors.accent },
+  galleryCard: { marginTop: 24 },
   thumbWrap: {
     borderRadius: 12,
     borderWidth: 2,
@@ -573,17 +594,6 @@ const styles = StyleSheet.create({
   },
   thumbWrapOn: { borderColor: theme.colors.brandLight },
   thumb: { width: 84, height: 84, borderRadius: 10, backgroundColor: theme.colors.backgroundElevated },
-  rates: { flexDirection: "row", gap: 10, marginTop: 20 },
-  rateCard: {
-    flex: 1,
-    backgroundColor: theme.colors.surface,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    padding: 14,
-    gap: 4,
-  },
-  rateVal: { fontFamily: theme.font.display, fontSize: 22, color: theme.colors.text, marginTop: 4 },
   disclaimer: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -615,41 +625,28 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    padding: 16,
-    paddingBottom: 28,
-    backgroundColor: "rgba(7,13,12,0.94)",
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    backgroundColor: "rgba(7,13,12,0.96)",
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
   },
-  unavail: {
-    textAlign: "center",
-    marginBottom: 8,
-    fontFamily: theme.font.bodySemi,
-    color: theme.colors.warning,
-  },
-  actions: { flexDirection: "row", gap: 10 },
-  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.5)" },
-  sheet: {
-    backgroundColor: theme.colors.backgroundElevated,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 24,
-    paddingBottom: 36,
-  },
-  sheetHandle: {
-    alignSelf: "center",
-    width: 40,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: theme.colors.border,
-    marginBottom: 16,
-  },
-  sheetTitle: { fontFamily: theme.font.displayMedium, fontSize: 20, color: theme.colors.text },
-  sheetOption: {
-    flexDirection: "row",
+  unavail: { textAlign: "center", marginBottom: 10, fontSize: 14, lineHeight: 20, color: theme.colors.accent },
+  covers: { flexDirection: "row", justifyContent: "center", gap: 6, marginBottom: 10, textAlign: "center" },
+  coversText: { fontSize: 14, lineHeight: 20, color: theme.colors.textSecondary },
+  coversAction: { fontFamily: theme.font.bodySemi, fontSize: 14, lineHeight: 20, color: theme.colors.brandLight },
+  notify: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, marginTop: 4 },
+  actions: { flexDirection: "row", gap: 8 },
+  action: {
+    flex: 1,
+    minHeight: 60,
     alignItems: "center",
-    gap: 12,
-    paddingVertical: 14,
+    justifyContent: "center",
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.brand,
   },
-  sheetOptionText: { fontFamily: theme.font.bodySemi, fontSize: 16, color: theme.colors.text },
+  actionQuiet: { backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: "rgba(255,255,255,0.14)" },
+  actionTop: { flexDirection: "row", alignItems: "center", gap: 7 },
+  actionLabel: { fontFamily: theme.font.bodyBold, fontSize: 15, lineHeight: 21, color: "#fff" },
+  actionSub: { fontSize: 12, lineHeight: 17, color: "rgba(255,255,255,0.88)" },
 });

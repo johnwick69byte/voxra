@@ -1,30 +1,39 @@
-import { useCallback, useState } from "react";
-import { View, FlatList, StyleSheet, RefreshControl, Pressable } from "react-native";
+import { useCallback, useMemo, useState } from "react";
+import { RefreshControl, SectionList, StyleSheet, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { callsAPI } from "../src/services/api";
-import { AppText, EmptyState, ScreenHeader } from "../src/components/ui";
-import { theme } from "../src/theme/tokens";
+import { AppText, CreatorRowSkeleton, EmptyState, ErrorState, IconButton, ScreenHeader } from "../src/components/ui";
+import { CallRow } from "../src/components/CallRow";
+import { CallSheet } from "../src/components/chat/CallSheet";
+import { useOpenChat } from "../src/hooks/useOpenChat";
+import { useStartCall, type CallType } from "../src/hooks/useStartCall";
+import { useWalletBalance } from "../src/hooks/useWalletBalance";
+import { creatorsAPI } from "../src/services/api";
 import { useAuthStore } from "../src/store/authStore";
+import { callDay, type CallRecord } from "../src/utils/callLog";
+import { theme } from "../src/theme/tokens";
 
-function formatDuration(sec = 0) {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${m}m ${String(s).padStart(2, "0")}s`;
-}
+type CallAgain = { call: CallRecord; type: CallType; rate?: number; status?: string };
 
 export default function CallHistory() {
   const user = useAuthStore((s) => s.user);
+  const isFan = user?.user_type !== "creator";
   const router = useRouter();
-  const [calls, setCalls] = useState<any[]>([]);
+  const balance = useWalletBalance(isFan);
+  const { startCall } = useStartCall();
+  const { openChat, busy: chatBusy } = useOpenChat();
+  const [calls, setCalls] = useState<CallRecord[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [again, setAgain] = useState<CallAgain | null>(null);
 
   const load = useCallback(async () => {
-    setRefreshing(true);
     try {
       const res = await callsAPI.history();
       setCalls(res.data.calls || []);
-    } finally {
-      setRefreshing(false);
+      setFailed(false);
+    } catch {
+      setFailed(true);
     }
   }, []);
 
@@ -34,49 +43,124 @@ export default function CallHistory() {
     }, [load])
   );
 
+  const pull = async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  };
+
+  const sections = useMemo(() => {
+    const out: { title: string; data: CallRecord[] }[] = [];
+    for (const c of calls || []) {
+      const title = callDay(c);
+      if (out[out.length - 1]?.title === title) out[out.length - 1].data.push(c);
+      else out.push({ title, data: [c] });
+    }
+    return out;
+  }, [calls]);
+
+  // The rate may have changed since that call, so look it up before confirming.
+  const callAgain = async (call: CallRecord) => {
+    const type: CallType = call.call_type === "VIDEO" ? "VIDEO" : "AUDIO";
+    setAgain({ call, type });
+    try {
+      const { creator } = (await creatorsAPI.get(String(call.peer_id))).data;
+      setAgain((now) =>
+        now?.call.call_id === call.call_id
+          ? {
+              ...now,
+              rate: type === "VIDEO" ? creator.video_rate_per_minute : creator.audio_rate_per_minute,
+              status: creator.status,
+            }
+          : now
+      );
+    } catch {
+      /* starting the call reports the real problem */
+    }
+  };
+
   return (
     <View style={styles.wrap}>
-      <ScreenHeader title="Call history" subtitle={`${calls.length} calls`} />
-      <FlatList
-        data={calls}
-        keyExtractor={(i) => i.call_id}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={load} tintColor={theme.colors.brandLight} />
+      <ScreenHeader title="Call history" />
+      <SectionList
+        sections={sections}
+        keyExtractor={(c) => c.call_id}
+        stickySectionHeadersEnabled={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pull} tintColor={theme.colors.brandLight} />}
+        contentContainerStyle={{ paddingBottom: 120 }}
+        renderSectionHeader={({ section }) => <AppText style={styles.day}>{section.title}</AppText>}
+        ListEmptyComponent={
+          calls ? (
+            <EmptyState
+              title="No calls yet"
+              subtitle={isFan ? "Creators you call will show here." : "Calls from fans will show here."}
+              actionLabel={isFan ? "Discover creators" : undefined}
+              onAction={isFan ? () => router.navigate("/(tabs)/browse") : undefined}
+            />
+          ) : failed ? (
+            <ErrorState message="Check your connection and try again." onRetry={load} />
+          ) : (
+            <View style={{ padding: 16 }}>
+              <CreatorRowSkeleton />
+              <CreatorRowSkeleton />
+              <CreatorRowSkeleton />
+            </View>
+          )
         }
-        contentContainerStyle={{ padding: 16, paddingBottom: 40, gap: 8 }}
-        ListEmptyComponent={<EmptyState title="No calls yet" subtitle="Your completed calls will show here." />}
         renderItem={({ item }) => {
-          const isCaller = item.caller_id === user?.user_id;
-          const peer =
-            item.peer_name ||
-            (isCaller ? item.receiver_name : item.caller_name) ||
-            (isCaller ? "Creator" : "Fan");
+          const outgoing = item.caller_id === user?.user_id;
+          const peer = item.peer_name || "Creator";
           return (
-            <Pressable
-              style={styles.row}
-              onPress={() =>
-                router.push({
-                  pathname: "/call-review",
-                  params: {
-                    callId: item.call_id,
-                    peerName: peer,
-                    peerId: isCaller ? item.receiver_id : item.caller_id,
-                  },
-                })
+            <CallRow
+              call={item}
+              outgoing={outgoing}
+              onPress={
+                outgoing && item.peer_id
+                  ? () => router.push({ pathname: "/creator/[id]", params: { id: String(item.peer_id) } })
+                  : undefined
               }
-            >
-              <View style={{ flex: 1 }}>
-                <AppText style={styles.main}>{peer}</AppText>
-                <AppText variant="caption" style={{ marginTop: 4 }}>
-                  {item.call_type} · {item.status}
-                </AppText>
-              </View>
-              <View style={{ alignItems: "flex-end" }}>
-                <AppText style={styles.amt}>₹{(item.total_amount || 0).toFixed(0)}</AppText>
-                <AppText variant="caption">{formatDuration(item.duration_seconds || 0)}</AppText>
-              </View>
-            </Pressable>
+              actions={
+                outgoing && isFan && item.peer_id ? (
+                  <>
+                    <IconButton
+                      icon="chatbubble-outline"
+                      label={`Chat with ${peer}`}
+                      size={42}
+                      disabled={chatBusy}
+                      onPress={() => openChat({ id: String(item.peer_id), name: peer, picture: item.peer_picture })}
+                    />
+                    <IconButton
+                      icon={item.call_type === "VIDEO" ? "videocam" : "call"}
+                      label={`Call ${peer} again`}
+                      size={42}
+                      color={theme.colors.brandLight}
+                      onPress={() => callAgain(item)}
+                    />
+                  </>
+                ) : null
+              }
+            />
           );
+        }}
+      />
+      <CallSheet
+        type={again?.type ?? null}
+        name={again?.call.peer_name || "Creator"}
+        picture={again?.call.peer_picture}
+        rate={again?.rate}
+        balance={balance}
+        status={again?.status}
+        onClose={() => setAgain(null)}
+        onAddMoney={() => {
+          setAgain(null);
+          router.navigate("/(tabs)/wallet");
+        }}
+        onConfirm={(callType) => {
+          const call = again?.call;
+          setAgain(null);
+          if (call?.peer_id) {
+            startCall({ creatorId: call.peer_id, name: call.peer_name, picture: call.peer_picture, callType });
+          }
         }}
       />
     </View>
@@ -85,15 +169,12 @@ export default function CallHistory() {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: theme.colors.background },
-  row: {
-    flexDirection: "row",
-    backgroundColor: theme.colors.surface,
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    alignItems: "center",
+  day: {
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 4,
+    fontFamily: theme.font.bodySemi,
+    fontSize: 14,
+    color: theme.colors.textSecondary,
   },
-  main: { fontFamily: theme.font.bodyBold, color: theme.colors.text, fontSize: 16 },
-  amt: { fontFamily: theme.font.bodyBold, color: theme.colors.brandLight },
 });

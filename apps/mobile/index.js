@@ -107,18 +107,29 @@ if (hasNotifeeNative()) {
     const notifeeModule = require("@notifee/react-native");
     const notifee = notifeeModule.default || notifeeModule;
     const { EventType } = notifeeModule;
-    const { declineCallFromNotification } = require("./src/services/IncomingCallService");
+    const {
+      declineCallFromNotification,
+      handleOngoingCallPress,
+    } = require("./src/services/IncomingCallService");
     const { emitCallRoute } = require("./src/services/callRouter");
 
     notifee.onBackgroundEvent(async ({ type, detail }) => {
       const data = detail.notification?.data || {};
 
-      // Non-call notifications: tapping opens the notification centre.
+      if (data.type === "ongoing_call") {
+        if (type === EventType.PRESS || type === EventType.ACTION_PRESS) {
+          handleOngoingCallPress(detail.pressAction?.id);
+        }
+        return;
+      }
+
+      // Non-call notifications open the screen they are about.
       if (data.type !== "incoming_call") {
         if (type === EventType.PRESS || type === EventType.ACTION_PRESS) {
           try {
             const { queueNavigation } = require("./src/services/navigationQueue");
-            queueNavigation("/notifications");
+            const { notificationTarget } = require("./src/services/notificationTarget");
+            queueNavigation(notificationTarget(data) || "/notifications");
           } catch {
             /* ignore */
           }

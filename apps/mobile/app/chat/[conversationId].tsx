@@ -361,7 +361,7 @@ export default function ChatThreadScreen() {
         onClose={() => setCallType(null)}
         onConfirm={(type) => {
           setCallType(null);
-          if (peerId) startCall({ creatorId: peerId, name: peerName, callType: type, returnTo: "chat" });
+          if (peerId) startCall({ creatorId: peerId, name: peerName, picture: peer.picture || undefined, callType: type });
         }}
         onAddMoney={openWallet}
       />

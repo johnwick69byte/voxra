@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { View, StyleSheet, Pressable, ScrollView, ActivityIndicator, Image } from "react-native";
+import { View, StyleSheet, Pressable, ScrollView, ActivityIndicator } from "react-native";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import Toast from "react-native-toast-message";
 import { creatorsAPI } from "../src/services/api";
 import { PrimaryButton } from "../src/components/PrimaryButton";
 import { OnboardingChrome } from "../src/components/OnboardingChrome";
-import { AppText } from "../src/components/ui";
+import { AppText, Photo } from "../src/components/ui";
 import { theme } from "../src/theme/tokens";
 
 export default function CreatorPhotos() {
@@ -72,7 +72,7 @@ export default function CreatorPhotos() {
       onBack={() => router.replace("/pricing-setup")}
     >
       {loading ? (
-        <ActivityIndicator color={theme.colors.brand} style={{ marginTop: 32 }} />
+        <ActivityIndicator color={theme.colors.brandLight} style={{ marginTop: 32 }} />
       ) : (
         <ScrollView contentContainerStyle={{ paddingBottom: 24 }}>
           <View style={styles.card}>
@@ -87,7 +87,7 @@ export default function CreatorPhotos() {
             <View style={styles.grid}>
               {images.map((url) => (
                 <View key={url} style={styles.tile}>
-                  <Image source={{ uri: url }} style={styles.photo} />
+                  <Photo uri={url} style={styles.photo} />
                   <Pressable style={styles.remove} onPress={() => remove(url)}>
                     <AppText color="#fff">Remove</AppText>
                   </Pressable>

@@ -81,6 +81,11 @@ export const reviewsAPI = {
 
 export const earningsAPI = {
   overview: () => api.get("/profile/earnings/overview"),
+  // The creator's own midnight decides what "today" means.
+  today: () =>
+    api.get("/profile/earnings/today", {
+      params: { tz_offset_minutes: -new Date().getTimezoneOffset() },
+    }),
   breakdown: (period = "month") => api.get("/profile/earnings/breakdown", { params: { period } }),
   calls: (limit = 50) => api.get("/profile/earnings/calls", { params: { limit } }),
   gifts: (limit = 50) => api.get("/profile/earnings/gifts", { params: { limit } }),

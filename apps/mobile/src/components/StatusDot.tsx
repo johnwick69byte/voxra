@@ -1,46 +1,28 @@
-import { useEffect } from "react";
-import { View, Text, StyleSheet } from "react-native";
-import Animated, {
-  FadeIn,
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from "react-native-reanimated";
+import { StyleSheet, View } from "react-native";
+import { AppText } from "./ui/Text";
 import { theme } from "../theme/tokens";
 
-const colorMap: Record<string, string> = {
-  ACTIVE: theme.colors.online,
-  ONLINE: theme.colors.online,
-  BUSY: theme.colors.busy,
-  OFFLINE: theme.colors.offline,
-  DND: theme.colors.dnd,
+const STATUS: Record<string, { label: string; color: string }> = {
+  ACTIVE: { label: "Available", color: theme.colors.online },
+  ONLINE: { label: "Available", color: theme.colors.online },
+  BUSY: { label: "On a call", color: theme.colors.accent },
+  DND: { label: "Not taking calls", color: "#F87171" },
+  OFFLINE: { label: "Offline", color: theme.colors.textMuted },
 };
 
-export function StatusDot({ status, label }: { status?: string; label?: boolean }) {
-  const c = colorMap[status || "OFFLINE"] || theme.colors.offline;
-  const progress = useSharedValue(1);
-  useEffect(() => {
-    progress.value = 0;
-    progress.value = withTiming(1, { duration: theme.motion.statusFade });
-  }, [status]);
-  const anim = useAnimatedStyle(() => ({
-    opacity: 0.55 + progress.value * 0.45,
-    transform: [{ scale: 0.85 + progress.value * 0.15 }],
-  }));
+/** Whether a creator can talk now, in plain words. */
+export function StatusDot({ status }: { status?: string }) {
+  const { label, color } = STATUS[status || "OFFLINE"] || STATUS.OFFLINE;
   return (
-    <Animated.View entering={FadeIn.duration(theme.motion.statusFade)} style={styles.row}>
-      <Animated.View style={[styles.dot, { backgroundColor: c }, anim]} />
-      {label !== false && (
-        <Text style={[styles.text, { color: c, fontFamily: theme.font.bodySemi }]}>
-          {status || "OFFLINE"}
-        </Text>
-      )}
-    </Animated.View>
+    <View style={styles.row}>
+      <View style={[styles.dot, { backgroundColor: color }]} />
+      <AppText style={[styles.text, { color }]}>{label}</AppText>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: 6 },
   dot: { width: 8, height: 8, borderRadius: 4 },
-  text: { fontSize: 12, textTransform: "capitalize" },
+  text: { fontFamily: theme.font.bodySemi, fontSize: 13, lineHeight: 18 },
 });

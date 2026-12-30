@@ -4,8 +4,6 @@ import {
   StyleSheet,
   Pressable,
   ScrollView,
-  KeyboardAvoidingView,
-  Platform,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -14,7 +12,7 @@ import { authAPI } from "../../src/services/api";
 import { useAuthStore } from "../../src/store/authStore";
 import { PrimaryButton } from "../../src/components/PrimaryButton";
 import { OnboardingChrome } from "../../src/components/OnboardingChrome";
-import { AppText, Input } from "../../src/components/ui";
+import { AppText, Input, Chip } from "../../src/components/ui";
 import { theme } from "../../src/theme/tokens";
 import { CATEGORIES, GENDERS, LANGUAGES } from "../../src/constants/creatorProfile";
 
@@ -144,7 +142,7 @@ export default function CompleteProfile() {
       onBack={() => router.replace("/(auth)/login")}
       footer={<PrimaryButton label={isCreator ? "Continue to rates" : "Start calling"} onPress={submit} loading={loading} />}
     >
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <View style={{ flex: 1 }}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 32 }}>
           <View style={styles.roleRow}>
             <Pressable onPress={() => setUserType("user")} style={[styles.roleCard, !isCreator && styles.roleOn]}>
@@ -190,9 +188,7 @@ export default function CompleteProfile() {
               </AppText>
               <View style={styles.chips}>
                 {GENDERS.map((g) => (
-                  <Pressable key={g} onPress={() => setGender(g)} style={[styles.chip, gender === g && styles.chipOn]}>
-                    <AppText style={{ color: gender === g ? theme.colors.onBrand : theme.colors.text }}>{g}</AppText>
-                  </Pressable>
+                  <Chip key={g} label={g} on={gender === g} onPress={() => setGender(g)} />
                 ))}
               </View>
 
@@ -201,16 +197,15 @@ export default function CompleteProfile() {
               </AppText>
               <View style={styles.chips}>
                 {CATEGORIES.map((c) => (
-                  <Pressable
+                  <Chip
                     key={c}
+                    label={c}
+                    on={category === c}
                     onPress={() => {
                       setCategory(c);
                       setErrors((prev) => ({ ...prev, category: "" }));
                     }}
-                    style={[styles.chip, category === c && styles.chipOn]}
-                  >
-                    <AppText style={{ color: category === c ? theme.colors.onBrand : theme.colors.text }}>{c}</AppText>
-                  </Pressable>
+                  />
                 ))}
               </View>
               {errors.category ? <FieldError text={errors.category} /> : null}
@@ -219,14 +214,9 @@ export default function CompleteProfile() {
                 Languages
               </AppText>
               <View style={styles.chips}>
-                {LANGUAGES.map((lang) => {
-                  const on = languages.includes(lang);
-                  return (
-                    <Pressable key={lang} onPress={() => toggleLanguage(lang)} style={[styles.chip, on && styles.chipOn]}>
-                      <AppText style={{ color: on ? theme.colors.onBrand : theme.colors.text }}>{lang}</AppText>
-                    </Pressable>
-                  );
-                })}
+                {LANGUAGES.map((lang) => (
+                  <Chip key={lang} label={lang} on={languages.includes(lang)} onPress={() => toggleLanguage(lang)} />
+                ))}
               </View>
               {errors.languages ? <FieldError text={errors.languages} /> : null}
 
@@ -271,7 +261,7 @@ export default function CompleteProfile() {
             </>
           ) : null}
         </ScrollView>
-      </KeyboardAvoidingView>
+      </View>
     </OnboardingChrome>
   );
 }
@@ -305,11 +295,4 @@ const styles = StyleSheet.create({
   avatarEmpty: { backgroundColor: theme.colors.brand, alignItems: "center", justifyContent: "center" },
   section: { marginTop: 16, marginBottom: 8 },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: theme.radius.full,
-    backgroundColor: theme.colors.surface,
-  },
-  chipOn: { backgroundColor: theme.colors.brand },
 });

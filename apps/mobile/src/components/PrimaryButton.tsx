@@ -44,6 +44,9 @@ export function PrimaryButton({
       onPress={onPress}
       disabled={isDisabled}
       activeOpacity={0.85}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !!isDisabled, busy: !!loading }}
     >
       {loading ? (
         <ActivityIndicator color={variant === "ghost" ? theme.colors.brandLight : "#fff"} />

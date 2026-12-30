@@ -76,6 +76,11 @@ const withIncomingCallScreen = (config) => {
           "super.onCreate()",
           "\n    IncomingCallAppState.install(this)"
         );
+        source = insertAfter(
+          source,
+          "IncomingCallAppState.install(this)",
+          "\n    CallWindow.install(this)"
+        );
         fs.writeFileSync(mainApp, source);
       }
       const gradle = path.join(root, "app", "build.gradle");
@@ -142,6 +147,27 @@ const withIncomingCallScreen = (config) => {
       $: { "android:name": ".IncomingCallMessagingService", "android:exported": "false" },
       "intent-filter": [{ action: [{ $: { "android:name": "com.google.firebase.MESSAGING_EVENT" } }] }],
     });
+
+    // Notifee ships its foreground service as "shortService", which Android 14+
+    // stops after about three minutes. A call needs types without a time limit.
+    AndroidConfig.Manifest.ensureToolsAvailable(cfg.modResults);
+    ensureService(application, "app.notifee.core.ForegroundService", {
+      $: {
+        "android:name": "app.notifee.core.ForegroundService",
+        "android:exported": "false",
+        "android:foregroundServiceType": "phoneCall|microphone",
+        "tools:replace": "android:foregroundServiceType",
+      },
+    });
+
+    const mainActivity = AndroidConfig.Manifest.getMainActivityOrThrow(cfg.modResults);
+    mainActivity.$["android:supportsPictureInPicture"] = "true";
+    // Entering picture-in-picture must resize the activity, never restart it.
+    const changes = new Set(
+      String(mainActivity.$["android:configChanges"] || "").split("|").filter(Boolean)
+    );
+    ["screenSize", "smallestScreenSize", "screenLayout", "orientation"].forEach((c) => changes.add(c));
+    mainActivity.$["android:configChanges"] = [...changes].join("|");
 
     const activities = (application.activity = application.activity || []);
     if (!activities.some((item) => item.$?.["android:name"] === ".IncomingCallActivity")) {

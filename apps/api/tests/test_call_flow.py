@@ -163,13 +163,15 @@ class TestSingleIncomingScreen:
             "a stale lower screen must not pop the live call screen"
         )
 
-    def test_call_screen_owns_one_agora_join_per_call(self):
+    def test_call_session_owns_one_agora_join_per_call(self):
         import pathlib
 
         mobile = pathlib.Path(__file__).resolve().parents[2] / "mobile"
-        src = (mobile / "app" / "call-screen.tsx").read_text(encoding="utf-8")
-        assert "mountedCallScreenId" in src
-        assert "lastHandledCallIdRef.current === callId" in src
+        src = (mobile / "src" / "services" / "callSession.ts").read_text(encoding="utf-8")
+        assert "if (session) return false" in src, "only one call can exist at a time"
+        assert "|| s.accepted) return" in src, "a repeated accept must not join twice"
+        # A second screen-bound call UI would unmount the video when the user leaves it.
+        assert not (mobile / "app" / "call-screen.tsx").exists()
 
 
 class TestAcceptRetry:

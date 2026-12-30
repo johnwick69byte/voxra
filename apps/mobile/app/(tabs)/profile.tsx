@@ -1,10 +1,12 @@
-import { View, StyleSheet, Pressable, ScrollView, Alert, Modal, TextInput } from "react-native";
+import { View, StyleSheet, Pressable, ScrollView, Alert } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCallback, useState } from "react";
 import { useAuthStore } from "../../src/store/authStore";
 import { authAPI } from "../../src/services/api";
-import { AppText, Avatar } from "../../src/components/ui";
+import { PrimaryButton } from "../../src/components/PrimaryButton";
+import { AppText, Avatar, Input, Sheet } from "../../src/components/ui";
 import { theme } from "../../src/theme/tokens";
 import { APP_NAME } from "../../src/theme/brand";
 import Toast from "react-native-toast-message";
@@ -20,7 +22,11 @@ type RowProps = {
 
 function MenuRow({ icon, label, sub, onPress, danger, last }: RowProps) {
   return (
-    <Pressable style={[styles.menuItem, last && styles.menuLast]} onPress={onPress}>
+    <Pressable
+      style={({ pressed }) => [styles.menuItem, last && styles.menuLast, pressed && { opacity: 0.6 }]}
+      onPress={onPress}
+      accessibilityRole="button"
+    >
       <View style={[styles.menuIcon, danger && styles.menuIconDanger]}>
         <Ionicons name={icon} size={20} color={danger ? theme.colors.error : theme.colors.brandLight} />
       </View>
@@ -40,6 +46,7 @@ function MenuRow({ icon, label, sub, onPress, danger, last }: RowProps) {
 export default function ProfileScreen() {
   const { user, logout } = useAuthStore();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const isCreator = user?.user_type === "creator";
 
   const [creatorPhoto, setCreatorPhoto] = useState<string | null>(null);
@@ -93,8 +100,10 @@ export default function ProfileScreen() {
     ]);
   };
 
-  const handleDeleteAccount = () => {
-    setShowDeleteModal(true);
+  const handleDeleteAccount = () => setShowDeleteModal(true);
+  const closeDelete = () => {
+    setShowDeleteModal(false);
+    setDeleteConfirmText("");
   };
 
   const handleConfirmDelete = async () => {
@@ -133,7 +142,7 @@ export default function ProfileScreen() {
   };
 
   return (
-    <ScrollView style={styles.wrap} contentContainerStyle={{ paddingBottom: 48 }} showsVerticalScrollIndicator={false}>
+    <ScrollView style={styles.wrap} contentContainerStyle={{ paddingTop: insets.top + 14, paddingBottom: 120 }} showsVerticalScrollIndicator={false}>
       <AppText style={styles.brand}>{APP_NAME}</AppText>
 
       <View style={styles.profileCard}>
@@ -193,63 +202,41 @@ export default function ProfileScreen() {
         <AppText style={styles.logoutText}>Log out</AppText>
       </Pressable>
 
-      {/* Delete Account Modal */}
-      <Modal visible={showDeleteModal} transparent animationType="slide" onRequestClose={() => setShowDeleteModal(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setShowDeleteModal(false)}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <View style={styles.modalIconContainer}>
-                <Ionicons name="alert-circle-outline" size={28} color={theme.colors.error} />
-              </View>
-              <AppText style={styles.modalTitle}>Delete Account</AppText>
-            </View>
-            <View style={styles.modalBody}>
-              <AppText style={styles.modalWarning}>
-                This action cannot be undone. All your data, including wallet balance, call history, and profile, will be permanently deleted and cannot be recovered.
-              </AppText>
-              <View style={styles.modalWarningBox}>
-                <AppText style={styles.modalInfo}>
-                  Type <AppText style={styles.deleteTextHighlight}>DELETE</AppText> to confirm:
-                </AppText>
-                <TextInput
-                  style={styles.modalInput}
-                  placeholder="Type DELETE"
-                  value={deleteConfirmText}
-                  onChangeText={setDeleteConfirmText}
-                  autoCapitalize="none"
-                />
-              </View>
-            </View>
-            <View style={styles.modalButtons}>
-              <Pressable style={styles.modalCancelButton} onPress={() => setShowDeleteModal(false)}>
-                <AppText style={styles.modalCancelText}>Cancel</AppText>
-              </Pressable>
-              <Pressable
-                style={[
-                  styles.modalConfirmButton,
-                  (deleteConfirmText !== "DELETE" || deletingAccount) && styles.modalConfirmButtonDisabled,
-                ]}
-                onPress={handleConfirmDelete}
-                disabled={deleteConfirmText !== "DELETE" || deletingAccount}
-              >
-                <AppText style={styles.modalConfirmText}>
-                  {deletingAccount ? "Deleting..." : "Delete Account"}
-                </AppText>
-              </Pressable>
-            </View>
-          </View>
-        </Pressable>
-      </Modal>
+      <Sheet
+        visible={showDeleteModal}
+        onClose={closeDelete}
+        title="Delete your account?"
+        subtitle="Your profile, call history and wallet balance are deleted for good. This cannot be undone."
+      >
+        <Input
+          label="Type DELETE to confirm"
+          value={deleteConfirmText}
+          onChangeText={setDeleteConfirmText}
+          autoCapitalize="characters"
+          autoCorrect={false}
+        />
+        <View style={styles.deleteActions}>
+          <PrimaryButton label="Keep account" variant="ghost" onPress={closeDelete} style={{ flex: 1 }} />
+          <PrimaryButton
+            label="Delete"
+            variant="danger"
+            onPress={handleConfirmDelete}
+            loading={deletingAccount}
+            disabled={deleteConfirmText !== "DELETE"}
+            style={{ flex: 1 }}
+          />
+        </View>
+      </Sheet>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: theme.colors.background, paddingTop: 60, paddingHorizontal: 16 },
+  wrap: { flex: 1, backgroundColor: theme.colors.background, paddingHorizontal: 16 },
   brand: {
     fontFamily: theme.font.display,
     fontSize: 32,
-    color: theme.colors.brand,
+    color: theme.colors.brandLight,
     paddingHorizontal: 8,
     marginBottom: 8,
   },
@@ -325,113 +312,5 @@ const styles = StyleSheet.create({
     borderRadius: 16,
   },
   logoutText: { fontFamily: theme.font.bodyBold, color: "#fff", fontSize: 16 },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.5)",
-    justifyContent: "center",
-    paddingHorizontal: 20,
-  },
-  modalContent: {
-    backgroundColor: theme.colors.surface,
-    borderRadius: 20,
-    paddingTop: 24,
-    paddingHorizontal: 24,
-    paddingBottom: 28,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.3,
-    shadowRadius: 20,
-    elevation: 10,
-  },
-  modalHeader: {
-    alignItems: "center",
-    marginBottom: 16,
-  },
-  modalIconContainer: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: "rgba(239,68,68,0.15)",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 12,
-  },
-  modalTitle: {
-    fontFamily: theme.font.displayMedium,
-    fontSize: 22,
-    color: theme.colors.text,
-  },
-  modalBody: {
-    marginBottom: 20,
-  },
-  modalWarning: {
-    fontFamily: theme.font.body,
-    fontSize: 15,
-    color: theme.colors.text,
-    lineHeight: 22,
-    marginBottom: 16,
-  },
-  modalWarningBox: {
-    backgroundColor: "rgba(239,68,68,0.1)",
-    borderRadius: 12,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: "rgba(239,68,68,0.3)",
-  },
-  modalInfo: {
-    fontFamily: theme.font.body,
-    fontSize: 14,
-    color: theme.colors.textMuted,
-    lineHeight: 20,
-    marginBottom: 10,
-  },
-  deleteTextHighlight: {
-    color: theme.colors.error,
-    fontFamily: theme.font.bodyBold,
-  },
-  modalInput: {
-    backgroundColor: theme.colors.background,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontFamily: theme.font.body,
-    fontSize: 16,
-    color: theme.colors.text,
-  },
-  modalButtons: {
-    flexDirection: "row",
-    gap: 12,
-    marginTop: 20,
-  },
-  modalCancelButton: {
-    flex: 1,
-    paddingVertical: 14,
-    borderRadius: 12,
-    backgroundColor: theme.colors.background,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    alignItems: "center",
-  },
-  modalCancelText: {
-    fontFamily: theme.font.bodyBold,
-    fontSize: 16,
-    color: theme.colors.text,
-  },
-  modalConfirmButton: {
-    flex: 1,
-    paddingVertical: 14,
-    borderRadius: 12,
-    backgroundColor: theme.colors.error,
-    alignItems: "center",
-  },
-  modalConfirmButtonDisabled: {
-    opacity: 0.5,
-  },
-  modalConfirmText: {
-    fontFamily: theme.font.bodyBold,
-    fontSize: 16,
-    color: "#fff",
-  },
+  deleteActions: { flexDirection: "row", gap: 10, marginTop: 20 },
 });

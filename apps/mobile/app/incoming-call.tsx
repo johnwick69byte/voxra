@@ -184,6 +184,18 @@ export default function IncomingCallScreen() {
     accept().finally(() => setConnecting(false));
   }, [autoAccept]);
 
+  // The live call is drawn above every screen, so this one only has to leave.
+  const left = useRef(false);
+  const leaveForCall = useCallback(() => {
+    if (left.current) return;
+    left.current = true;
+    dismissing.current = true;
+    if (navigation.isFocused()) {
+      if (router.canGoBack()) router.back();
+      else router.replace("/");
+    }
+  }, [navigation, router]);
+
   // The caller can give up, or the server can time the ring out. Either way this
   // screen must stop ringing rather than counting down in the void. Only reacts
   // once the store has actually held this call, so a cold start that mounts
@@ -195,9 +207,11 @@ export default function IncomingCallScreen() {
       return;
     }
     if (sawIncoming.current && incoming === null) {
-      // Accepting clears the store while this screen is still mounted; the
-      // navigation gate has already claimed the call screen. Do not pop it.
-      if (useCallStore.getState().activeCallId === callId) return;
+      // Answered through another path, such as the lock screen.
+      if (useCallStore.getState().activeCallId === callId) {
+        leaveForCall();
+        return;
+      }
       dismiss();
     }
   }, [incoming, callId, dismiss]);
@@ -256,9 +270,11 @@ export default function IncomingCallScreen() {
           channelName,
           peerName: callerName,
           peerId: String(params.callerId || ""),
+          peerPicture: callerPicture,
           response: res.data,
         })
       );
+      leaveForCall();
     } catch (e: any) {
       // A second Accept (or a retry after the first request reached the
       // server) is not an error when the call is already accepted. Recover
@@ -276,6 +292,7 @@ export default function IncomingCallScreen() {
             setIncomingOpen(null);
             const callParams = buildCallParamsFromActive(active);
             if (callParams) openCallScreen(callParams);
+            leaveForCall();
             return;
           }
         } catch {

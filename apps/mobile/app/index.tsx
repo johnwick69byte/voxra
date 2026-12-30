@@ -50,7 +50,7 @@ export default function Index() {
   if (loading || (token && user && !next)) {
     return (
       <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: theme.colors.background }}>
-        <ActivityIndicator color={theme.colors.brand} />
+        <ActivityIndicator color={theme.colors.brandLight} />
       </View>
     );
   }

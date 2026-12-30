@@ -1,10 +1,10 @@
 import { useCallback, useState } from "react";
-import { View, StyleSheet, ScrollView, TextInput, Pressable } from "react-native";
-import { useFocusEffect, useRouter } from "expo-router";
+import { View, StyleSheet, ScrollView, TextInput } from "react-native";
+import { useFocusEffect } from "expo-router";
 import Toast from "react-native-toast-message";
 import { withdrawalAPI } from "../src/services/api";
 import { PrimaryButton } from "../src/components/PrimaryButton";
-import { AppText, ScreenHeader } from "../src/components/ui";
+import { AppText, ErrorState, KeyboardScreen, payoutBadge, ScreenHeader, StatusBadge } from "../src/components/ui";
 import { theme } from "../src/theme/tokens";
 
 type Bank = {
@@ -26,7 +26,6 @@ function inr(n: number | undefined) {
 }
 
 export default function WithdrawScreen() {
-  const router = useRouter();
   const [earnings, setEarnings] = useState(0);
   const [amount, setAmount] = useState("");
   const [upi, setUpi] = useState("");
@@ -37,6 +36,7 @@ export default function WithdrawScreen() {
   const [maxPerDay, setMaxPerDay] = useState(2);
   const [today, setToday] = useState(0);
   const [commissionRate, setCommissionRate] = useState(0.1);
+  const [failed, setFailed] = useState(false);
   const [minAmount, setMinAmount] = useState(250);
 
   const load = useCallback(async () => {
@@ -51,8 +51,9 @@ export default function WithdrawScreen() {
       if (p.data.upi_id) setUpi(p.data.upi_id);
       if (p.data.bank_details) setBank({ ...EMPTY_BANK, ...p.data.bank_details });
       setRequests(r.data.requests || []);
+      setFailed(false);
     } catch {
-      /* ignore */
+      setFailed(true);
     }
   }, []);
 
@@ -96,7 +97,7 @@ export default function WithdrawScreen() {
       Toast.show({
         type: "success",
         text1: "Withdrawal requested",
-        text2: `Payout after 10% commission: ${inr(res.data.payout_amount)}`,
+        text2: `You receive ${inr(res.data.payout_amount)}`,
       });
       setAmount("");
       await load();
@@ -112,9 +113,10 @@ export default function WithdrawScreen() {
   };
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardScreen>
       <ScreenHeader title="Withdraw earnings" subtitle={`${today}/${maxPerDay} requests today`} />
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+        {failed ? <ErrorState message="Could not load your earnings." onRetry={load} /> : null}
         <View style={styles.balanceCard}>
           <AppText variant="caption" color="rgba(243,239,232,0.7)">
             Available to withdraw
@@ -211,38 +213,18 @@ export default function WithdrawScreen() {
                   <AppText variant="caption">{new Date(r.created_at).toLocaleDateString()}</AppText>
                 ) : null}
               </View>
-              <View
-                style={[
-                  styles.status,
-                  r.status === "PAID" && styles.statusPaid,
-                  r.status === "REJECTED" && styles.statusRejected,
-                ]}
-              >
-                <AppText
-                  variant="caption"
-                  color={
-                    r.status === "PAID"
-                      ? theme.colors.success
-                      : r.status === "REJECTED"
-                        ? theme.colors.error
-                        : theme.colors.warning
-                  }
-                >
-                  {r.status}
-                </AppText>
-              </View>
+              <StatusBadge {...payoutBadge(r.status)} />
             </View>
           ))
         ) : (
-          <AppText variant="caption">No withdrawal requests yet.</AppText>
+          <AppText variant="caption">{failed ? "Could not load." : "No withdrawals yet."}</AppText>
         )}
       </ScrollView>
-    </View>
+    </KeyboardScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: theme.colors.background },
   balanceCard: {
     backgroundColor: theme.colors.brandDark,
     borderRadius: theme.radius.xl,
@@ -307,12 +289,4 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   reqAmt: { fontFamily: theme.font.bodyBold, color: theme.colors.text, fontSize: 16 },
-  status: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-    backgroundColor: "rgba(217,119,6,0.12)",
-  },
-  statusPaid: { backgroundColor: "rgba(34,197,94,0.12)" },
-  statusRejected: { backgroundColor: "rgba(239,68,68,0.12)" },
 });

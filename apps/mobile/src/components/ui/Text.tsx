@@ -28,7 +28,7 @@ const styles = StyleSheet.create({
   brand: {
     fontFamily: theme.font.display,
     fontSize: 36,
-    color: theme.colors.brand,
+    color: theme.colors.brandLight,
     letterSpacing: -0.8,
   },
   title: {

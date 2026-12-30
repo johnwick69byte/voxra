@@ -2,6 +2,7 @@ import { forwardRef } from "react";
 import { Pressable, StyleSheet, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { AppText } from "../ui";
+import { tapFeedback } from "../../utils/haptics";
 import { theme } from "../../theme/tokens";
 
 const MAX_LENGTH = 1000;
@@ -47,7 +48,10 @@ export const Composer = forwardRef<
           accessibilityLabel="Message"
         />
         <Pressable
-          onPress={onSend}
+          onPress={() => {
+            tapFeedback();
+            onSend();
+          }}
           disabled={!canSend}
           style={({ pressed }) => [styles.send, !canSend && styles.sendOff, pressed && { opacity: 0.7 }]}
           accessibilityRole="button"

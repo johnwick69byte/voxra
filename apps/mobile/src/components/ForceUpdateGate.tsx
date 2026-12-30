@@ -68,7 +68,7 @@ const styles = StyleSheet.create({
   brand: {
     fontSize: theme.font.size.hero,
     fontWeight: "800",
-    color: theme.colors.brand,
+    color: theme.colors.brandLight,
     marginBottom: 12,
   },
   title: { fontSize: 24, fontWeight: "700", color: theme.colors.text, marginBottom: 8 },

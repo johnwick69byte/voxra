@@ -269,12 +269,24 @@ async def history(user: dict = Depends(require_user)):
     peer_ids = set()
     for c in calls:
         peer_ids.add(c["caller_id"] if c["receiver_id"] == user["user_id"] else c["receiver_id"])
-    users = {}
+    names: dict = {}
+    pictures: dict = {}
     if peer_ids:
-        async for u in db.users.find({"user_id": {"$in": list(peer_ids)}}, {"_id": 0, "user_id": 1, "name": 1}):
-            users[u["user_id"]] = u.get("name")
+        ids = list(peer_ids)
+        async for u in db.users.find(
+            {"user_id": {"$in": ids}}, {"_id": 0, "user_id": 1, "name": 1, "picture": 1}
+        ):
+            names[u["user_id"]] = u.get("name")
+            pictures[u["user_id"]] = u.get("picture")
+        # Creators show their first gallery photo everywhere else in the app.
+        async for p in db.creator_profiles.find(
+            {"user_id": {"$in": ids}}, {"_id": 0, "user_id": 1, "images": 1}
+        ):
+            if p.get("images"):
+                pictures[p["user_id"]] = p["images"][0]
     for c in calls:
         peer_id = c["caller_id"] if c["receiver_id"] == user["user_id"] else c["receiver_id"]
         c["peer_id"] = peer_id
-        c["peer_name"] = users.get(peer_id) or c.get("caller_name") or c.get("receiver_name")
+        c["peer_name"] = names.get(peer_id) or c.get("caller_name") or c.get("receiver_name")
+        c["peer_picture"] = pictures.get(peer_id)
     return {"success": True, "calls": calls}

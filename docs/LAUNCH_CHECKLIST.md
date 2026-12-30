@@ -1,7 +1,8 @@
 # Launch checklist
 
 ## Calling / notifications
-- [ ] Android 12–15: killed app receives data-only FCM → full-screen Notifee call UI
+- [ ] Android 12–16: every case in `INCOMING_CALL_RING.md`, on real phones
+- [ ] Play Console: full-screen intent declared as calling
 - [ ] Accept / Decline from notification actions
 - [ ] Foreground socket incoming call (no double screens)
 - [ ] Android LIVE call keeps Notifee foreground service (`ongoing_calls`)

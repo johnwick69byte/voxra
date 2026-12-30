@@ -2,26 +2,30 @@ import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from "expo-aud
 import { Asset } from "expo-asset";
 
 let active: AudioPlayer | null = null;
+// Loading is async. Stopping while a sound still loads must win, or the ring
+// would start after the call was already answered and never stop.
+let request = 0;
 
-/**
- * Loop the ringback/ringtone.
- *
- * Uses the bundled asset for reliable offline ringing.
- */
-const RING_SOURCE = require("../../assets/sounds/ringing.mp3");
+/** What the caller hears, and the ring the creator hears. Both are bundled. */
+const SOUNDS = {
+  ringback: require("../../assets/sounds/ringing.mp3"),
+  // Same sound as the native ring, so a call sounds the same everywhere.
+  incoming: require("../../assets/sounds/sound_effect.mp3"),
+};
 
-export async function playRingtone(loop = true) {
+export async function playRingtone(loop = true, sound: keyof typeof SOUNDS = "ringback") {
   try {
     await stopRingtone();
+    const mine = request;
     // Pre-load the asset
-    const asset = Asset.fromModule(require("../../assets/sounds/ringing.mp3"));
-    await asset.downloadAsync();
+    await Asset.fromModule(SOUNDS[sound]).downloadAsync();
     await setAudioModeAsync({
       playsInSilentMode: true,
       shouldPlayInBackground: true,
       interruptionMode: "duckOthers",
     });
-    const player = createAudioPlayer(RING_SOURCE);
+    if (mine !== request) return;
+    const player = createAudioPlayer(SOUNDS[sound]);
     player.loop = loop;
     player.volume = 0.9;
     player.play();
@@ -32,6 +36,7 @@ export async function playRingtone(loop = true) {
 }
 
 export async function stopRingtone() {
+  request += 1;
   try {
     if (active) {
       active.pause();

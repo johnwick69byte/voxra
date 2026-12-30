@@ -1,29 +1,25 @@
 package com.simple_talk.app
 
-import android.app.NotificationManager
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
+import android.os.SystemClock
+import android.view.View
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 
+/**
+ * Full-screen ring over the lock screen. The notification plays the sound, so
+ * this screen only shows the caller and the two buttons.
+ */
 class IncomingCallActivity : AppCompatActivity() {
-    private var player: MediaPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
     private var callId: String? = null
-    private val timeout = Runnable {
-        if (!isFinishing) {
-            IncomingCallNotifier.dismiss(this, callId)
-            finish()
-        }
-    }
+    private val timeout = Runnable { IncomingCallNotifier.dismiss(this, callId) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,7 +29,7 @@ class IncomingCallActivity : AppCompatActivity() {
         bind(intent)
     }
 
-    @Deprecated("Decline is the only way to leave the ring")
+    @Deprecated("Accept and Decline are the only ways to leave the ring")
     override fun onBackPressed() {
     }
 
@@ -45,87 +41,58 @@ class IncomingCallActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(timeout)
-        stopRing()
         if (showing === this) showing = null
         super.onDestroy()
     }
 
     private fun bind(intent: Intent?) {
         val data = IncomingCallNotifier.readCallExtras(intent)
-        callId = data["call_id"]
-        val name = data["caller_name"] ?: "Someone"
-        val video = (data["call_type"] ?: "AUDIO").equals("VIDEO", true)
+        val id = data["call_id"]
+        val deadline = data[IncomingCallNotifier.KEY_DEADLINE]?.toLongOrNull() ?: 0L
+        val remaining = deadline - SystemClock.elapsedRealtime()
+        // The call can end between the notification and this screen opening.
+        if (id.isNullOrEmpty() || remaining <= 0 || IncomingCallNotifier.isFinished(id)) {
+            finishAndRemoveTask()
+            return
+        }
+        callId = id
+        if (intent?.action == IncomingCallNotifier.ACTION_ACCEPT) {
+            accept(data)
+            return
+        }
+
+        val name = data["caller_name"]?.takeIf { it.isNotBlank() } ?: "Someone"
+        val video = IncomingCallNotifier.isVideo(data)
         findViewById<TextView>(R.id.caller_name).text = name
+        findViewById<TextView>(R.id.caller_initial).text =
+            name.trim().take(1).uppercase()
         findViewById<TextView>(R.id.call_kind).text =
             if (video) "Incoming video call" else "Incoming audio call"
-        val settings = findViewById<TextView>(R.id.fullscreen_settings)
-        val needsSetting = Build.VERSION.SDK_INT >= 34 &&
-            !(getSystemService(NOTIFICATION_SERVICE) as NotificationManager).canUseFullScreenIntent()
-        settings.visibility = if (needsSetting) TextView.VISIBLE else TextView.GONE
-        settings.setOnClickListener {
-            val screen = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                this.data = Uri.parse("package:$packageName")
-            }
-            startActivity(screen)
-        }
-        findViewById<TextView>(R.id.btn_decline).setOnClickListener { decline(data) }
-        findViewById<TextView>(R.id.btn_accept).setOnClickListener { accept(data) }
-        startRing()
+        findViewById<ImageView>(R.id.btn_accept).setImageResource(
+            if (video) R.drawable.ic_call_video else R.drawable.ic_call_accept
+        )
+        findViewById<View>(R.id.btn_decline).setOnClickListener { decline(data) }
+        findViewById<View>(R.id.btn_accept).setOnClickListener { accept(data) }
         handler.removeCallbacks(timeout)
-        handler.postDelayed(timeout, 45_000)
+        handler.postDelayed(timeout, remaining)
     }
 
     private fun accept(data: Map<String, String>) {
         IncomingCallLaunchStore.set(data, "accept")
-        stopRing()
+        IncomingCallAppState.onAccepted()
+        startActivity(
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+        )
         IncomingCallNotifier.dismiss(this, data["call_id"])
-        val launch = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        startActivity(launch)
-        finish()
     }
 
     private fun decline(data: Map<String, String>) {
-        IncomingCallRejector.reject(data)
-        stopRing()
+        sendBroadcast(IncomingCallNotifier.declineIntent(this, data))
         IncomingCallNotifier.dismiss(this, data["call_id"])
-        finish()
-    }
-
-    private fun startRing() {
-        if (player != null) return
-        try {
-            val created = MediaPlayer()
-            created.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            created.setDataSource(
-                this,
-                Uri.parse("android.resource://$packageName/${R.raw.sound_effect}")
-            )
-            created.isLooping = true
-            created.prepare()
-            created.start()
-            player = created
-        } catch (_: Exception) {
-            player?.release()
-            player = null
-        }
-    }
-
-    private fun stopRing() {
-        try {
-            player?.stop()
-        } catch (_: Exception) {
-        }
-        player?.release()
-        player = null
     }
 
     private fun showOverLockScreen() {
@@ -146,11 +113,12 @@ class IncomingCallActivity : AppCompatActivity() {
         @Volatile
         private var showing: IncomingCallActivity? = null
 
-        fun finishIfShowing(callId: String?) {
+        fun finishIfShowing(callId: String) {
             val activity = showing ?: return
-            if (callId != null && activity.callId != null && activity.callId != callId) return
             activity.runOnUiThread {
-                if (!activity.isFinishing) activity.finish()
+                if (activity.callId == callId && !activity.isFinishing) {
+                    activity.finishAndRemoveTask()
+                }
             }
         }
     }

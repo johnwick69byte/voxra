@@ -27,6 +27,10 @@ _timeout_tasks: dict[str, asyncio.Task] = {}
 _billing_tasks: dict[str, asyncio.Task] = {}
 
 
+# The caller's request waits for the ring push, so it needs an upper bound.
+RING_PUSH_TIMEOUT_SECONDS = 10
+
+
 def _decline_token(call_id: str) -> str:
     return f"dec_{call_id}_{uuid.uuid4().hex[:8]}"
 
@@ -147,6 +151,18 @@ async def initiate_call(*, caller: dict, receiver_id: str, call_type: str) -> di
     if caller_active:
         raise HTTPException(409, "You are already on a call")
 
+    # Creators can place calls too. Ringing one who is on an outgoing call would
+    # put a second call on top of the live one.
+    receiver_calling = await db.call_records.find_one(
+        {
+            "caller_id": receiver_id,
+            "status": {"$in": ["RINGING", "ACCEPTED", "LIVE"]},
+        },
+        {"_id": 0, "call_id": 1},
+    )
+    if receiver_calling:
+        raise HTTPException(409, "Creator is busy")
+
     # Redis atomic ring lock (Mongo fallback)
     r = get_redis()
     call_id = f"call_{uuid.uuid4().hex[:12]}"
@@ -199,6 +215,26 @@ async def initiate_call(*, caller: dict, receiver_id: str, call_type: str) -> di
         logger.exception("call insert failed for %s", call_id)
         raise HTTPException(500, "Could not start the call, please try again")
 
+    # An open app rings from the socket. That and the timeout come first so a
+    # slow FCM request can neither delay the ring nor leave it unbounded.
+    payload = {
+        "call_id": call_id,
+        "caller_id": caller["user_id"],
+        "caller_name": caller.get("name"),
+        "caller_picture": caller_picture,
+        "caller_user_type": caller_type,
+        "call_type": call_type,
+        "channel_name": channel_name,
+        "decline_token": decline_token,
+    }
+    await emit_to_user(receiver_id, "incoming_call", payload)
+    await emit_to_user(
+        receiver_id,
+        "creator_status",
+        {"user_id": receiver_id, "status": "BUSY", "ringing_call_id": call_id},
+    )
+    await schedule_ring_timeout(call_id, receiver_id, caller["user_id"])
+
     # Android gets a high-priority data message. A native messaging service
     # draws the lock-screen Accept/Decline UI; an FCM notification cannot.
     # iOS stays a notification message and keeps the current tap-to-open ring.
@@ -220,30 +256,12 @@ async def initiate_call(*, caller: dict, receiver_id: str, call_type: str) -> di
             "decline_token": decline_token,
             "route": "incoming-call",
             "api_base": settings.backend_url.rstrip("/") + "/api",
+            "ring_seconds": remaining,
         },
         ttl_seconds=remaining,
     )
     if not sent:
         logger.warning("ring push not delivered for call %s (receiver %s)", call_id, receiver_id)
-
-    payload = {
-        "call_id": call_id,
-        "caller_id": caller["user_id"],
-        "caller_name": caller.get("name"),
-        "caller_picture": caller_picture,
-        "caller_user_type": caller_type,
-        "call_type": call_type,
-        "channel_name": channel_name,
-        "decline_token": decline_token,
-    }
-    await emit_to_user(receiver_id, "incoming_call", payload)
-    await emit_to_user(
-        receiver_id,
-        "creator_status",
-        {"user_id": receiver_id, "status": "BUSY", "ringing_call_id": call_id},
-    )
-
-    await schedule_ring_timeout(call_id, receiver_id, caller["user_id"])
 
     return {
         "success": True,
@@ -272,12 +290,21 @@ def ring_delivery(platform: Optional[str]) -> dict:
 async def _send_ring(db, receiver_id: str, **kwargs) -> bool:
     doc = await db.push_tokens.find_one({"user_id": receiver_id}, {"_id": 0, "platform": 1})
     platform = (doc or {}).get("platform")
-    return await push_service.send_to_user(
-        db,
-        receiver_id,
-        **kwargs,
-        **ring_delivery(platform),
-    )
+    try:
+        return await asyncio.wait_for(
+            push_service.send_to_user(
+                db,
+                receiver_id,
+                **kwargs,
+                **ring_delivery(platform),
+            ),
+            timeout=RING_PUSH_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        # The socket may already be ringing the creator. A push failure must not
+        # turn a ringing call into an error for the caller.
+        logger.exception("ring push failed for %s", receiver_id)
+        return False
 
 
 async def _push_call_cancel(receiver_id: str, call_id: str) -> None:
@@ -291,7 +318,9 @@ async def _push_call_cancel(receiver_id: str, call_id: str) -> None:
             body="Call ended",
             data={"type": "call_cancel", "call_id": call_id},
             data_only=True,
-            ttl_seconds=30,
+            # Must outlive the ring push. If this expired first, a phone that
+            # comes back online would get the ring but never its cancellation.
+            ttl_seconds=get_settings().call_ring_timeout_seconds + 15,
         )
     except Exception:
         logger.exception("call_cancel push failed for %s", call_id)
@@ -314,6 +343,20 @@ async def schedule_ring_timeout(call_id: str, receiver_id: str, caller_id: str) 
     if old:
         old.cancel()
     _timeout_tasks[call_id] = asyncio.create_task(_run())
+
+
+async def _finish_ring(call_id: str, status: str) -> bool:
+    """Move a call out of RINGING. False when another request got there first.
+
+    Accept, decline, cancel and the timeout can all land together. Only the
+    winner may notify anyone: a losing timeout that still emitted call_missed
+    would hang up a call the creator had just accepted.
+    """
+    result = await get_db().call_records.update_one(
+        {"call_id": call_id, "status": "RINGING"},
+        {"$set": {"status": status, "end_time": datetime.now(timezone.utc)}},
+    )
+    return bool(result.modified_count)
 
 
 async def _clear_ring_lock(receiver_id: str, call_id: str) -> None:
@@ -430,10 +473,8 @@ async def reject_call(*, call_id: str, user: Optional[dict] = None, decline_toke
     if not authorized:
         raise HTTPException(403, "Not authorized to reject")
 
-    await db.call_records.update_one(
-        {"call_id": call_id, "status": "RINGING"},
-        {"$set": {"status": "REJECTED", "end_time": datetime.now(timezone.utc)}},
-    )
+    if not await _finish_ring(call_id, "REJECTED"):
+        return {"success": True, "message": "Already handled"}
     await _clear_ring_lock(call["receiver_id"], call_id)
     await emit_to_user(call["caller_id"], "call_rejected", {"call_id": call_id})
     await emit_to_user(call["receiver_id"], "cancel_call_notification", {"call_id": call_id})
@@ -454,13 +495,13 @@ async def cancel_call(*, call_id: str, user: dict) -> dict:
         raise HTTPException(404, "Call not found")
     if call["caller_id"] != user["user_id"]:
         raise HTTPException(403, "Only caller can cancel")
-    if call["status"] != "RINGING":
+    if not await _finish_ring(call_id, "CANCELLED"):
+        # The creator accepted in the same moment. The caller has already left,
+        # so end the call instead of leaving the creator alone in it.
+        latest = await db.call_records.find_one({"call_id": call_id}, {"_id": 0})
+        if latest and latest.get("status") == "ACCEPTED":
+            return await finalize_call(call_id, status="ENDED")
         return {"success": True, "message": "Already handled"}
-
-    await db.call_records.update_one(
-        {"call_id": call_id, "status": "RINGING"},
-        {"$set": {"status": "CANCELLED", "end_time": datetime.now(timezone.utc)}},
-    )
     await _clear_ring_lock(call["receiver_id"], call_id)
     await emit_to_user(call["receiver_id"], "call_cancelled", {"call_id": call_id})
     await emit_to_user(call["receiver_id"], "cancel_call_notification", {"call_id": call_id})
@@ -473,10 +514,8 @@ async def miss_call(call_id: str) -> dict:
     call = await db.call_records.find_one({"call_id": call_id}, {"_id": 0})
     if not call or call["status"] != "RINGING":
         return {"success": True}
-    await db.call_records.update_one(
-        {"call_id": call_id, "status": "RINGING"},
-        {"$set": {"status": "MISSED", "end_time": datetime.now(timezone.utc)}},
-    )
+    if not await _finish_ring(call_id, "MISSED"):
+        return {"success": True}
     await _clear_ring_lock(call["receiver_id"], call_id)
     try:
         r = get_redis()

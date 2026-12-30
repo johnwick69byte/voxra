@@ -545,6 +545,14 @@ async def toggle_dnd(user: dict = Depends(require_creator)):
 @router.post("/profile/push-token")
 async def register_push(body: PushTokenRequest, user: dict = Depends(require_user)):
     db = get_db()
+    # One phone belongs to one account. Without this, a phone that switched
+    # accounts keeps ringing for the previous one.
+    await db.push_tokens.delete_many(
+        {
+            "device_push_token": body.device_push_token,
+            "user_id": {"$ne": user["user_id"]},
+        }
+    )
     await db.push_tokens.update_one(
         {"user_id": user["user_id"]},
         {
@@ -556,6 +564,13 @@ async def register_push(body: PushTokenRequest, user: dict = Depends(require_use
         },
         upsert=True,
     )
+    return {"success": True}
+
+
+@router.delete("/profile/push-token")
+async def unregister_push(user: dict = Depends(require_user)):
+    """Logout: stop ringing this phone for the account that just left it."""
+    await get_db().push_tokens.delete_one({"user_id": user["user_id"]})
     return {"success": True}
 
 

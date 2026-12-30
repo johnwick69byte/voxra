@@ -34,12 +34,47 @@ export function consumeIncomingLaunch(): Promise<IncomingLaunch | null> {
   return inflight;
 }
 
-/** Close the native lock-screen UI once the in-app screen owns the call. */
-export function dismissIncomingCallUi() {
+function callNative(run: (mod: any) => void) {
   if (Platform.OS !== "android") return;
   try {
-    NativeModules.IncomingCallLaunch?.dismiss?.();
-  } catch {
-    /* the screen may already be gone */
+    const mod = NativeModules.IncomingCallLaunch;
+    if (mod) run(mod);
+  } catch (e) {
+    console.warn("[incomingCall] native call failed", e);
   }
+}
+
+/** Close the native ring once the in-app screen owns the call, or it ended. */
+export function dismissIncomingCallUi(callId?: string) {
+  callNative((mod) => mod.dismiss(callId || null));
+}
+
+/**
+ * Tell the native side whether the in-app screen can take a ring. Until this
+ * is true, Android rings natively even with the app open.
+ */
+export function setIncomingCallReady(ready: boolean) {
+  callNative((mod) => mod.setReady(ready));
+}
+
+/**
+ * Keep the app above the lock screen while a received call is on screen. Must
+ * be turned off when the call ends, or a locked phone would show the app.
+ */
+export function setReceivedCallOnScreen(onScreen: boolean) {
+  callNative((mod) => mod.setInCall(onScreen));
+}
+
+/** Android 14+ lets users withhold full-screen calls. True when allowed. */
+export async function canShowFullScreenCalls(): Promise<boolean> {
+  if (Platform.OS !== "android") return true;
+  try {
+    return (await NativeModules.IncomingCallLaunch?.canUseFullScreen?.()) !== false;
+  } catch {
+    return true;
+  }
+}
+
+export function openFullScreenCallSettings() {
+  callNative((mod) => mod.openFullScreenSettings());
 }

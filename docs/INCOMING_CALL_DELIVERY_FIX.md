@@ -1,5 +1,7 @@
 # Incoming Call Delivery & Duplicate-Screen Fix
 
+> Current behaviour is in [INCOMING_CALL_RING.md](INCOMING_CALL_RING.md). This is history.
+
 ## Root cause
 
 The receiver had four independent paths that could each decide to show an

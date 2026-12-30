@@ -20,6 +20,18 @@ function copyTree(from, to) {
   }
 }
 
+/**
+ * Fails the build when Expo's template no longer has the anchor. Skipping it
+ * silently would ship an app whose Accept button does nothing.
+ */
+function insertAfter(source, anchor, text) {
+  if (source.includes(text.trim())) return source;
+  if (!source.includes(anchor)) {
+    throw new Error(`withIncomingCallScreen: "${anchor}" not found in MainApplication.kt`);
+  }
+  return source.replace(anchor, anchor + text);
+}
+
 function ensureService(application, name, body) {
   const services = (application.service = application.service || []);
   if (!services.some((item) => item.$?.["android:name"] === name)) {
@@ -53,14 +65,18 @@ const withIncomingCallScreen = (config) => {
 
       const mainApp = path.join(javaDir, "MainApplication.kt");
       if (fs.existsSync(mainApp)) {
-        const source = fs.readFileSync(mainApp, "utf8");
-        if (!source.includes("IncomingCallPackage()")) {
-          const next = source.replace(
-            "PackageList(this).packages.apply {",
-            "PackageList(this).packages.apply {\n          add(IncomingCallPackage())"
-          );
-          if (next !== source) fs.writeFileSync(mainApp, next);
-        }
+        let source = fs.readFileSync(mainApp, "utf8");
+        source = insertAfter(
+          source,
+          "PackageList(this).packages.apply {",
+          "\n          add(IncomingCallPackage())"
+        );
+        source = insertAfter(
+          source,
+          "super.onCreate()",
+          "\n    IncomingCallAppState.install(this)"
+        );
+        fs.writeFileSync(mainApp, source);
       }
       const gradle = path.join(root, "app", "build.gradle");
       if (fs.existsSync(gradle)) {
@@ -135,6 +151,10 @@ const withIncomingCallScreen = (config) => {
           "android:excludeFromRecents": "true",
           "android:exported": "false",
           "android:launchMode": "singleTask",
+          // Its own task: sharing the app's would hide the app from recents
+          // during a call, and reveal the app behind a declined one.
+          "android:taskAffinity": "com.simple_talk.app.incomingcall",
+          "android:screenOrientation": "portrait",
           "android:showWhenLocked": "true",
           "android:turnScreenOn": "true",
           "android:theme": "@style/AppTheme",

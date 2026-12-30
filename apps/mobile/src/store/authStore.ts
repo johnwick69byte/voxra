@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { authAPI } from "../services/api";
+import { authAPI, creatorsAPI } from "../services/api";
 import { socketService } from "../services/socket";
 import {
   AUTH_TOKEN_KEY,
@@ -153,6 +153,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
   logout: async () => {
     socketService.disconnect();
+    // Needs the session, so it goes first. Otherwise this phone keeps ringing
+    // for an account that is no longer signed in on it.
+    if (get().token) {
+      await creatorsAPI.removePushToken().catch(() => {});
+    }
     await clearSession();
     set({
       token: null,

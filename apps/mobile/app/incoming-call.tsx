@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import {
+  ActivityIndicator,
+  Pressable,
   View,
   StyleSheet,
   Animated,
@@ -9,9 +11,10 @@ import {
 } from "react-native";
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
+import { useKeepAwake } from "expo-keep-awake";
+import { Ionicons } from "@expo/vector-icons";
 import Toast from "react-native-toast-message";
 import { callsAPI } from "../src/services/api";
-import { PrimaryButton } from "../src/components/PrimaryButton";
 import { AppText, Avatar } from "../src/components/ui";
 import {
   cancelCallNotification,
@@ -25,6 +28,7 @@ import { useSecureCallScreen } from "../src/hooks/useSecureCallScreen";
 import { theme } from "../src/theme/tokens";
 import { APP_NAME } from "../src/theme/brand";
 import { useCallStore } from "../src/store/callStore";
+import { setReceivedCallOnScreen } from "../src/services/incomingCallLaunch";
 import {
   buildCallParamsFromAccept,
   buildCallParamsFromActive,
@@ -36,8 +40,49 @@ import {
 // update from the first screen has propagated to a second React tree.
 let visibleIncomingCallId: string | null = null;
 
+function CallButton({
+  icon,
+  label,
+  color,
+  rotate,
+  disabled,
+  onPress,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  color: string;
+  rotate?: string;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <View style={styles.action}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        disabled={disabled}
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.circle,
+          { backgroundColor: color, opacity: pressed || disabled ? 0.6 : 1 },
+        ]}
+      >
+        <Ionicons
+          name={icon}
+          size={32}
+          color="#fff"
+          style={rotate ? { transform: [{ rotate }] } : undefined}
+        />
+      </Pressable>
+      <AppText style={styles.actionLabel}>{label}</AppText>
+    </View>
+  );
+}
+
 export default function IncomingCallScreen() {
   useSecureCallScreen(true);
+  // The screen must not switch off in the middle of a ring.
+  useKeepAwake();
   const router = useRouter();
   const navigation = useNavigation();
   const params = useLocalSearchParams();
@@ -54,6 +99,9 @@ export default function IncomingCallScreen() {
   const channelName = String(params.channelName || "");
   const declineToken = String(params.declineToken || "");
   const autoAccept = params.autoAccept === "1";
+  // Already answered on the lock screen: connect instead of ringing again.
+  const [connecting, setConnecting] = useState(autoAccept);
+  const isVideo = callType.toUpperCase() === "VIDEO";
   const incoming = useCallStore((s) => s.incoming);
   const dismissing = useRef(false);
   const blockedDuplicate = useRef(false);
@@ -82,6 +130,9 @@ export default function IncomingCallScreen() {
     clearPendingCall(callId).catch(() => {});
     setIncoming(null);
     setIncomingOpen(null);
+    if (useCallStore.getState().activeCallId !== callId) {
+      setReceivedCallOnScreen(false);
+    }
     // A stale lower screen must never pop the live call screen. Only the
     // focused incoming screen is allowed to navigate back.
     if (
@@ -92,14 +143,12 @@ export default function IncomingCallScreen() {
     }
   }, [callId, navigation, router, setIncoming, setIncomingOpen]);
 
-  // Handle Android back button
+  // Back must not hide a call that is still ringing for the caller. Accept and
+  // Decline are the ways out.
   useEffect(() => {
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      dismiss();
-      return true; // Prevent default back behavior
-    });
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => true);
     return () => subscription.remove();
-  }, [dismiss]);
+  }, []);
 
   useEffect(() => {
     if (blockedDuplicate.current) return;
@@ -117,8 +166,10 @@ export default function IncomingCallScreen() {
         }),
       ])
     ).start();
-    Vibration.vibrate([0, 500, 400, 500], true);
-    playRingtone(true);
+    if (!autoAccept) {
+      Vibration.vibrate([0, 500, 400, 500], true);
+      playRingtone(true, "incoming");
+    }
     const t = setInterval(() => setCountdown((c) => Math.max(0, c - 1)), 1000);
     return () => {
       Vibration.cancel();
@@ -130,7 +181,7 @@ export default function IncomingCallScreen() {
   useEffect(() => {
     if (!autoAccept || autoAccepted.current || blockedDuplicate.current) return;
     autoAccepted.current = true;
-    accept();
+    accept().finally(() => setConnecting(false));
   }, [autoAccept]);
 
   // The caller can give up, or the server can time the ring out. Either way this
@@ -261,7 +312,9 @@ export default function IncomingCallScreen() {
   return (
     <LinearGradient colors={[...theme.gradients.call]} style={styles.wrap}>
       <AppText style={styles.brand}>{APP_NAME}</AppText>
-      <AppText style={styles.type}>Incoming {callType.toLowerCase()} call</AppText>
+      <AppText style={styles.type}>
+        {connecting ? "Connecting…" : `Incoming ${isVideo ? "video" : "audio"} call`}
+      </AppText>
       <Animated.View style={{ transform: [{ scale: pulse }] }}>
         <Avatar
           uri={callerPicture || null}
@@ -271,20 +324,28 @@ export default function IncomingCallScreen() {
         />
       </Animated.View>
       <AppText style={styles.name}>{callerName}</AppText>
-      <AppText style={styles.count}>{countdown}s</AppText>
-      <View style={styles.hintRow}>
-        <AppText style={styles.hint}>
-          Swipe to answer · {callType.toLowerCase()} call
-        </AppText>
-      </View>
       <View style={styles.actions}>
-        <PrimaryButton label="Decline" variant="danger" onPress={decline} loading={busy} style={{ flex: 1 }} />
-        <PrimaryButton
-          label="Accept"
-          onPress={accept}
-          loading={busy}
-          style={{ flex: 1, backgroundColor: theme.colors.callGreen }}
-        />
+        {connecting ? (
+          <ActivityIndicator color="#fff" size="large" />
+        ) : (
+          <>
+            <CallButton
+              icon="call"
+              rotate="135deg"
+              label="Decline"
+              color={theme.colors.callRed}
+              disabled={busy}
+              onPress={decline}
+            />
+            <CallButton
+              icon={isVideo ? "videocam" : "call"}
+              label="Accept"
+              color={theme.colors.callGreen}
+              disabled={busy}
+              onPress={accept}
+            />
+          </>
+        )}
       </View>
     </LinearGradient>
   );
@@ -315,16 +376,18 @@ const styles = StyleSheet.create({
     color: "#fff",
     marginTop: 24,
   },
-  count: {
-    color: theme.colors.accent,
-    marginTop: 8,
-    fontFamily: theme.font.bodySemi,
+  action: { flex: 1, alignItems: "center", gap: 12 },
+  actionLabel: { color: "#F7F4EF", fontFamily: theme.font.bodySemi, fontSize: 14 },
+  circle: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  hintRow: { marginTop: 10 },
-  hint: { color: "rgba(247,244,239,0.55)", fontFamily: theme.font.body, fontSize: 13 },
   actions: {
     flexDirection: "row",
-    gap: 16,
+    justifyContent: "center",
     position: "absolute",
     bottom: 56,
     left: 28,

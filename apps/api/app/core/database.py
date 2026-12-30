@@ -69,6 +69,7 @@ async def _ensure_indexes(db: AsyncIOMotorDatabase) -> None:
         [("source_id", 1), ("type", 1), ("minute", 1)], sparse=True
     )
     await db.push_tokens.create_index("user_id", unique=True)
+    await db.push_tokens.create_index("device_push_token")
     await db.follows.create_index([("follower_id", 1), ("creator_id", 1)], unique=True)
     await db.follows.create_index("creator_id")
     await db.reviews.create_index("creator_id")

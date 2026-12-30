@@ -2,15 +2,15 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#070D0C"
+    android:background="@drawable/bg_call_screen"
+    android:fitsSystemWindows="true"
     android:gravity="center_horizontal"
-    android:orientation="vertical"
-    android:padding="28dp">
+    android:orientation="vertical">
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="72dp"
+        android:layout_marginTop="48dp"
         android:text="Simple Talk"
         android:textColor="#2DD4BF"
         android:textSize="16sp" />
@@ -19,10 +19,13 @@
         android:id="@+id/caller_name"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="28dp"
+        android:layout_marginHorizontal="28dp"
+        android:layout_marginTop="20dp"
+        android:ellipsize="end"
         android:gravity="center"
+        android:maxLines="2"
         android:textColor="#F3EFE8"
-        android:textSize="34sp"
+        android:textSize="32sp"
         android:textStyle="bold" />
 
     <TextView
@@ -34,52 +37,84 @@
         android:textColor="#A8B5B0"
         android:textSize="16sp" />
 
-    <TextView
-        android:id="@+id/fullscreen_settings"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="Allow full-screen calls"
-        android:textColor="#2DD4BF"
-        android:textSize="14sp"
-        android:visibility="gone" />
-
-    <View
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1">
+
+        <TextView
+            android:id="@+id/caller_initial"
+            android:layout_width="140dp"
+            android:layout_height="140dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_call_avatar"
+            android:gravity="center"
+            android:importantForAccessibility="no"
+            android:textColor="#F3EFE8"
+            android:textSize="56sp"
+            android:textStyle="bold" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="36dp"
-        android:gravity="center"
+        android:layout_marginBottom="56dp"
         android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/btn_decline"
+        <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="64dp"
-            android:layout_marginEnd="12dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="#EF4444"
-            android:gravity="center"
-            android:text="Decline"
-            android:textColor="#F3EFE8"
-            android:textSize="18sp"
-            android:textStyle="bold" />
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/btn_accept"
+            <ImageView
+                android:id="@+id/btn_decline"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:background="@drawable/bg_call_decline"
+                android:clickable="true"
+                android:contentDescription="Decline"
+                android:focusable="true"
+                android:scaleType="center"
+                android:src="@drawable/ic_call_decline" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:importantForAccessibility="no"
+                android:text="Decline"
+                android:textColor="#F3EFE8"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="64dp"
-            android:layout_marginStart="12dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="#22C55E"
-            android:gravity="center"
-            android:text="Accept"
-            android:textColor="#070D0C"
-            android:textSize="18sp"
-            android:textStyle="bold" />
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/btn_accept"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:background="@drawable/bg_call_accept"
+                android:clickable="true"
+                android:contentDescription="Accept"
+                android:focusable="true"
+                android:scaleType="center"
+                android:src="@drawable/ic_call_accept" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:importantForAccessibility="no"
+                android:text="Accept"
+                android:textColor="#F3EFE8"
+                android:textSize="14sp" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

@@ -1,5 +1,7 @@
 # Incoming Call & Presence — What Was Broken
 
+> Current behaviour is in [INCOMING_CALL_RING.md](INCOMING_CALL_RING.md). This is history.
+
 Fixes for the round of bugs where calls never rang, Active never populated, and
 pending creators were stuck. Each entry names the actual cause, so it can be
 recognised if it regresses.

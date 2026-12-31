@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as LinkingExpo from "expo-linking";
@@ -9,6 +9,7 @@ import { walletAPI } from "../../src/services/api";
 import { checkRecharge, startRecharge, type RechargeResult } from "../../src/services/recharge";
 import { useAuthStore } from "../../src/store/authStore";
 import { PrimaryButton } from "../../src/components/PrimaryButton";
+import { SupportNumbers } from "../../src/components/SupportNumbers";
 import { AppText, Chip, ErrorState, Input, ListRow, Sheet, Skeleton } from "../../src/components/ui";
 import { describeEntry, LEDGER_FILTERS } from "../../src/utils/ledger";
 import { successFeedback } from "../../src/utils/haptics";
@@ -16,8 +17,6 @@ import { rupees } from "../../src/utils/money";
 import { theme } from "../../src/theme/tokens";
 
 type Pack = { id: string; amount: number; label?: string };
-
-const SUPPORT_NUMBERS = ["8688128396", "9494415087"];
 
 export default function WalletScreen() {
   const router = useRouter();
@@ -299,15 +298,7 @@ export default function WalletScreen() {
         subtitle="Call us if money left your account and did not arrive here."
       >
         <View style={{ height: 10 }} />
-        {SUPPORT_NUMBERS.map((number) => (
-          <ListRow
-            key={number}
-            left={<Ionicons name="call" size={20} color={theme.colors.brandLight} />}
-            title={number}
-            accessibilityLabel={`Call support on ${number}`}
-            onPress={() => Linking.openURL(`tel:${number}`).catch(() => {})}
-          />
-        ))}
+        <SupportNumbers />
         <ListRow
           left={<Ionicons name="mail" size={20} color={theme.colors.brandLight} />}
           title="Write to support"

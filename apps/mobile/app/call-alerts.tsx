@@ -3,46 +3,41 @@ import { AppState, ScrollView, StyleSheet, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect } from "expo-router";
 import { PrimaryButton } from "../src/components/PrimaryButton";
-import { AppText, ListRow, ScreenHeader } from "../src/components/ui";
+import { AppText, Card, ListRow, ScreenHeader } from "../src/components/ui";
 import { callsAPI } from "../src/services/api";
-import { alertSteps, type AlertStep } from "../src/services/callAlerts";
-import {
-  getCallAlertStatus,
-  openCallAlertSetting,
-  type CallAlertStatus,
-} from "../src/services/incomingCallLaunch";
+import { confirmStep, loadAlertSteps, type AlertStep } from "../src/services/callAlerts";
+import { openCallAlertSetting } from "../src/services/incomingCallLaunch";
 import { registerDevicePushToken } from "../src/services/pushRegistration";
 import { theme } from "../src/theme/tokens";
 
 // The server waits 8 seconds before ringing, then the push has to arrive.
 const RESULT_AFTER_MS = 20_000;
 
-const STATE = {
-  on: { icon: "checkmark-circle", color: theme.colors.success, label: "On" },
-  off: { icon: "close-circle", color: theme.colors.error, label: "Off" },
-  check: { icon: "help-circle", color: theme.colors.warning, label: "Check" },
-} as const;
-
 type Test = { phase: "idle" | "waiting" | "done"; text: string };
 
 function resultText(r: { sent?: boolean | null; received?: boolean; screen?: boolean }) {
   if (r.screen) return "It works. The call reached this phone and the full screen opened.";
   if (r.received)
-    return "The call reached this phone as a notification, but the full screen didn't open. That is normal if the phone was unlocked. If it was locked, turn on the settings above.";
+    return "The call reached this phone as a notification, but the full screen didn't open. That is normal if the phone was unlocked. If it was locked, tap a step above to check its settings again.";
   if (r.sent === false)
     return "Our server could not send the call. This is not a setting on your phone. Please contact support.";
   if (r.sent)
-    return "The call was sent, but this phone never got it. Turn on Autostart and set Battery to No restrictions, then test again.";
+    return "The call was sent, but this phone never got it. Check the steps above, set Battery to No restrictions in the app's settings, then test again.";
   return "No result yet. Check your internet connection and test again.";
 }
 
 export default function CallAlerts() {
-  const [status, setStatus] = useState<CallAlertStatus | null>(null);
+  const [steps, setSteps] = useState<AlertStep[]>([]);
+  const [ready, setReady] = useState(false);
+  const [opened, setOpened] = useState<string | null>(null);
   const [test, setTest] = useState<Test>({ phase: "idle", text: "" });
   const resultAt = useRef(0);
 
   const refresh = useCallback(() => {
-    getCallAlertStatus().then(setStatus);
+    loadAlertSteps().then((next) => {
+      setSteps(next || []);
+      setReady(true);
+    });
   }, []);
 
   // Timers stop while the phone is locked, so the result is also read when the
@@ -84,38 +79,71 @@ export default function CallAlerts() {
     }
   };
 
-  const row = (step: AlertStep) => {
-    const s = STATE[step.state];
-    return (
-      <ListRow
-        key={step.title}
-        left={<Ionicons name={s.icon} size={24} color={s.color} />}
-        title={step.title}
-        subtitle={step.help}
-        right={<AppText style={{ color: s.color, fontFamily: theme.font.bodySemi }}>{s.label}</AppText>}
-        onPress={() => openCallAlertSetting(step.setting)}
-        accessibilityLabel={`${step.title}, ${s.label}. Opens settings.`}
-      />
-    );
+  const open = (step: AlertStep) => {
+    setOpened(step.id);
+    openCallAlertSetting(step.setting);
   };
+
+  const current = steps.find((s) => !s.done);
+  const finished = steps.filter((s) => s.done);
 
   return (
     <View style={styles.wrap}>
       <ScreenHeader title="Call alerts" />
       <ScrollView contentContainerStyle={styles.body}>
-        <AppText style={styles.intro}>
-          These phone settings decide if a call can ring when Simple Talk is closed or your phone is
-          locked. Tap one to open it.
-        </AppText>
-        {status ? alertSteps(status).map(row) : null}
+        {current ? (
+          <Card style={styles.card}>
+            <AppText style={styles.count}>
+              Step {finished.length + 1} of {steps.length}
+            </AppText>
+            <AppText style={styles.title} accessibilityRole="header">
+              {current.title}
+            </AppText>
+            {current.todo.map((line, i) => (
+              <AppText key={line} style={styles.line}>
+                {current.todo.length > 1 ? `${i + 1}. ` : ""}
+                {line}
+              </AppText>
+            ))}
+            <PrimaryButton label="Open settings" onPress={() => open(current)} />
+            {current.confirm && opened === current.id ? (
+              <PrimaryButton
+                label="Done, it's on"
+                variant="ghost"
+                onPress={() => confirmStep(current.id).then(refresh)}
+              />
+            ) : null}
+          </Card>
+        ) : ready ? (
+          <View style={styles.card}>
+            <AppText style={styles.title} accessibilityRole="header">
+              {steps.length ? "You're all set" : "Your phone needs no extra setup"}
+            </AppText>
+            <AppText style={styles.line}>
+              Send yourself a test call to be sure. Lock your phone right after you tap the button.
+            </AppText>
+          </View>
+        ) : null}
+
+        {finished.map((step) => (
+          <ListRow
+            key={step.id}
+            left={<Ionicons name="checkmark-circle" size={24} color={theme.colors.success} />}
+            title={step.title}
+            onPress={() => open(step)}
+            accessibilityLabel={`${step.title}, done. Opens settings.`}
+          />
+        ))}
+
         <View style={styles.test}>
           <PrimaryButton
             label="Send a test call"
+            variant={current ? "ghost" : "primary"}
             onPress={runTest}
             loading={test.phase === "waiting"}
           />
           {test.text ? (
-            <AppText style={styles.result} accessibilityLiveRegion="polite">
+            <AppText style={styles.line} accessibilityLiveRegion="polite">
               {test.text}
             </AppText>
           ) : null}
@@ -128,7 +156,9 @@ export default function CallAlerts() {
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: theme.colors.background },
   body: { paddingBottom: 40 },
-  intro: { padding: 20, color: theme.colors.textSecondary },
+  card: { margin: 20, gap: 12 },
+  count: { color: theme.colors.brand, fontFamily: theme.font.bodySemi },
+  title: { fontSize: 20, lineHeight: 28, fontFamily: theme.font.bodySemi },
+  line: { color: theme.colors.textSecondary, lineHeight: 22 },
   test: { padding: 20, gap: 16 },
-  result: { color: theme.colors.text, lineHeight: 22 },
 });

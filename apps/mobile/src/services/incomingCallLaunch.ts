@@ -82,6 +82,7 @@ export type CallAlertStatus = {
   fullScreen: boolean;
   backgroundRestricted: boolean;
   xiaomi: boolean;
+  vivo: boolean;
   needsAutostart: boolean;
   /** Xiaomi switches. Missing when the phone does not report them. */
   lockScreen?: boolean;
@@ -91,7 +92,7 @@ export type CallAlertStatus = {
 export type CallAlertSetting =
   | "notifications"
   | "full_screen"
-  | "xiaomi_permissions"
+  | "brand_permissions"
   | "autostart"
   | "app";
 

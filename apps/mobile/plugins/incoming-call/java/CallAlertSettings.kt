@@ -26,6 +26,8 @@ object CallAlertSettings {
     private val brand = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
     val isXiaomi = listOf("xiaomi", "redmi", "poco").any { it in brand }
 
+    val isVivo = listOf("vivo", "iqoo").any { it in brand }
+
     /** Brands that stop closed apps from receiving calls until allowed. */
     val needsAutostart = isXiaomi ||
         listOf("oppo", "realme", "oneplus", "vivo", "iqoo", "huawei", "honor").any { it in brand }
@@ -76,14 +78,20 @@ object CallAlertSettings {
             "full_screen" -> listOf(
                 Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:$pkg"))
             )
-            "xiaomi_permissions" -> listOf(
+            "brand_permissions" -> listOf(
                 Intent("miui.intent.action.APP_PERM_EDITOR")
                     .setClassName(
                         "com.miui.securitycenter",
                         "com.miui.permcenter.permissions.PermissionsEditorActivity"
                     )
                     .putExtra("extra_pkgname", pkg),
-                Intent("miui.intent.action.APP_PERM_EDITOR").putExtra("extra_pkgname", pkg)
+                Intent("miui.intent.action.APP_PERM_EDITOR").putExtra("extra_pkgname", pkg),
+                Intent()
+                    .setClassName(
+                        "com.vivo.permissionmanager",
+                        "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity"
+                    )
+                    .putExtra("packagename", pkg)
             )
             "autostart" -> AUTOSTART_PAGES.map { (app, page) ->
                 Intent().setComponent(ComponentName(app, page))

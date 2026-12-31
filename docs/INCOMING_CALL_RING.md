@@ -55,8 +55,18 @@ which can also ring the phone with a test call and say where it stopped:
 | Sent, never arrived | Autostart or battery limits, or the app and server use different Firebase projects |
 | Arrived, no full screen | Lock-screen or pop-up permission |
 
-Xiaomi's switches are read through unofficial calls. When the phone does not
-answer, the page says "Check".
+The page is a guided setup, one step at a time. How many steps a phone gets:
+
+| Brand | Steps |
+|---|---|
+| Xiaomi, Redmi, POCO | Lock screen and pop-up permissions, then Autostart |
+| Vivo, iQOO | The same two |
+| Oppo, Realme, OnePlus, Huawei, Honor | Autostart |
+| Others | None, unless notifications, full-screen calls or background use are off |
+
+Xiaomi's permissions are read through unofficial calls, so that step ticks
+itself. Where the phone does not say, the creator taps "Done, it's on". Creators
+are asked again every 3 days until all steps are done, then never.
 
 ## Rules worth knowing before changing this
 

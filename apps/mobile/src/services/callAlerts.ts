@@ -8,84 +8,111 @@ import {
 } from "./incomingCallLaunch";
 
 const ASKED_KEY = "call_alerts_asked_at";
+const CONFIRMED_KEY = "call_alerts_confirmed";
 const ASK_AGAIN_MS = 3 * 24 * 60 * 60 * 1000;
 
 export type AlertStep = {
+  id: string;
   title: string;
-  help: string;
-  /** "check" when the phone does not tell apps how the switch is set. */
-  state: "on" | "off" | "check";
+  /** What to tap once the settings page is open. */
+  todo: string[];
+  done: boolean;
+  /** The phone does not tell apps about this one, so the creator confirms it. */
+  confirm: boolean;
   setting: CallAlertSetting;
 };
 
-const known = (value: boolean | undefined): AlertStep["state"] =>
-  value === undefined ? "check" : value ? "on" : "off";
+/** What this phone needs. Empty on phones without extra switches. */
+function alertSteps(s: CallAlertStatus, confirmed: string[]): AlertStep[] {
+  const steps: AlertStep[] = [];
+  const add = (
+    id: string,
+    title: string,
+    todo: string[],
+    setting: CallAlertSetting,
+    /** Undefined when the phone does not say. */
+    on?: boolean
+  ) =>
+    steps.push({
+      id,
+      title,
+      todo,
+      setting,
+      done: on ?? confirmed.includes(id),
+      confirm: on === undefined,
+    });
 
-/** What this phone needs, most important first. */
-export function alertSteps(s: CallAlertStatus): AlertStep[] {
-  const steps: AlertStep[] = [
-    {
-      title: "Call notifications",
-      help: "Allow notifications, including Incoming Calls, with sound.",
-      state: known(s.notifications),
-      setting: "notifications",
-    },
-  ];
-  if (!s.fullScreen) {
-    steps.push({
-      title: "Full-screen calls",
-      help: "Lets a call fill the screen when the phone is locked.",
-      state: "off",
-      setting: "full_screen",
-    });
+  if (!s.notifications) {
+    add("notifications", "Allow call notifications", ["Turn on notifications", "Open Incoming Calls and allow sound"], "notifications", false);
   }
-  if (s.needsAutostart) {
-    steps.push({
-      title: "Autostart",
-      help: "Turn it on for Simple Talk. Without it, calls may not arrive when the app is closed.",
-      state: "check",
-      setting: "autostart",
-    });
+  if (!s.fullScreen) {
+    add("full_screen", "Allow full-screen calls", ["Turn on the switch for Simple Talk"], "full_screen", false);
   }
   if (s.xiaomi) {
-    steps.push(
-      {
-        title: "Show on Lock screen",
-        help: "Under Other permissions, set it to Always allow.",
-        state: known(s.lockScreen),
-        setting: "xiaomi_permissions",
-      },
-      {
-        title: "Background pop-ups",
-        help: "Under Other permissions, set Display pop-up windows while running in the background to Always allow.",
-        state: known(s.popups),
-        setting: "xiaomi_permissions",
-      }
+    const on =
+      s.lockScreen === undefined || s.popups === undefined ? undefined : s.lockScreen && s.popups;
+    add(
+      "lock_screen",
+      "Show calls on the lock screen",
+      [
+        "Open Other permissions if you see it",
+        "Allow Show on Lock screen",
+        "Allow Display pop-up windows while running in the background",
+      ],
+      "brand_permissions",
+      on
+    );
+  } else if (s.vivo) {
+    add(
+      "lock_screen",
+      "Show calls on the lock screen",
+      ["Allow Display on lock screen", "Allow Background pop-ups"],
+      "brand_permissions"
     );
   }
-  if (s.needsAutostart || s.backgroundRestricted) {
-    steps.push({
-      title: "Battery",
-      help: "Open Battery and choose No restrictions, or allow background use.",
-      state: s.backgroundRestricted ? "off" : "check",
-      setting: "app",
-    });
+  if (s.needsAutostart) {
+    add(
+      "autostart",
+      "Ring when the app is closed",
+      s.xiaomi
+        ? [
+            "Turn on Autostart for Simple Talk",
+            "If you can't see it, go to Settings, Apps, Permissions, Background autostart",
+          ]
+        : ["Turn on Autostart or Auto launch for Simple Talk"],
+      "autostart"
+    );
+  }
+  if (s.backgroundRestricted) {
+    add("battery", "Allow calls in the background", ["Open Battery", "Choose Unrestricted or No restrictions"], "app", false);
   }
   return steps;
 }
 
-/**
- * Send creators to the call alerts page while something may block their calls.
- * Settings the phone cannot report are only raised the first time.
- */
-export async function promptCallAlerts(openPage: () => void): Promise<void> {
+async function confirmedSteps(): Promise<string[]> {
+  try {
+    return JSON.parse((await AsyncStorage.getItem(CONFIRMED_KEY)) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+export async function confirmStep(id: string): Promise<void> {
+  const ids = await confirmedSteps();
+  if (!ids.includes(id)) await AsyncStorage.setItem(CONFIRMED_KEY, JSON.stringify([...ids, id]));
+}
+
+/** Null where there is nothing to check (iPhone, Expo Go). */
+export async function loadAlertSteps(): Promise<AlertStep[] | null> {
   const status = await getCallAlertStatus();
-  if (!status) return;
-  const steps = alertSteps(status);
+  return status && alertSteps(status, await confirmedSteps());
+}
+
+/** Send creators to the setup until every step is done, at most every 3 days. */
+export async function promptCallAlerts(openPage: () => void): Promise<void> {
+  const left = ((await loadAlertSteps()) || []).filter((s) => !s.done).length;
+  if (!left) return;
   const askedAt = Number((await AsyncStorage.getItem(ASKED_KEY)) || 0);
-  const blocked = steps.some((s) => s.state === "off");
-  const unsure = !askedAt && steps.some((s) => s.state === "check");
-  if (!blocked && !unsure) return;
   if (Date.now() - askedAt < ASK_AGAIN_MS) return;
   const { incomingOpen, activeCallId } = useCallStore.getState();
   if (incomingOpen || activeCallId) return;
@@ -93,7 +120,7 @@ export async function promptCallAlerts(openPage: () => void): Promise<void> {
   await AsyncStorage.setItem(ASKED_KEY, String(Date.now()));
   Alert.alert(
     "Don't miss calls",
-    "This phone may block incoming calls when Simple Talk is closed or the screen is locked. It takes a minute to fix.",
+    `Your phone may block calls when it is locked. ${left === 1 ? "One quick step fixes it" : `${left} quick steps fix it`}, and you only do this once.`,
     [
       { text: "Not now", style: "cancel" },
       { text: "Set up", onPress: openPage },

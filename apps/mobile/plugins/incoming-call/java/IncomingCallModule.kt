@@ -52,6 +52,7 @@ class IncomingCallModule(reactContext: ReactApplicationContext) :
                 putBoolean("fullScreen", IncomingCallNotifier.canUseFullScreen(context))
                 putBoolean("backgroundRestricted", CallAlertSettings.backgroundRestricted(context))
                 putBoolean("xiaomi", CallAlertSettings.isXiaomi)
+                putBoolean("vivo", CallAlertSettings.isVivo)
                 putBoolean("needsAutostart", CallAlertSettings.needsAutostart)
                 CallAlertSettings.showsOnLockScreen(context)?.let { putBoolean("lockScreen", it) }
                 CallAlertSettings.opensFromBackground(context)?.let { putBoolean("popups", it) }

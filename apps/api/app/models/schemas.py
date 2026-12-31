@@ -31,6 +31,13 @@ class CreatorStatus(str, Enum):
     OFFLINE = "OFFLINE"
 
 
+def _reject_admin(v: Optional[UserType]) -> Optional[UserType]:
+    """Admins are created by scripts/create_admin.py, never by signing up."""
+    if v == UserType.ADMIN:
+        raise ValueError("Choose fan or creator")
+    return v
+
+
 class SendOtpRequest(BaseModel):
     phone: str
     country_code: str = "+91"
@@ -52,6 +59,8 @@ class VerifyOtpRequest(BaseModel):
     otp: str
     verification_id: Optional[str] = None
     user_type: Optional[UserType] = None
+
+    _no_admin = field_validator("user_type")(_reject_admin)
 
     @field_validator("phone")
     @classmethod
@@ -110,6 +119,8 @@ class CompleteProfileRequest(BaseModel):
     category: Optional[str] = None
     languages: Optional[List[str]] = None
     famous_profile_link: Optional[str] = None
+
+    _no_admin = field_validator("user_type")(_reject_admin)
 
     @field_validator("name")
     @classmethod
@@ -277,7 +288,6 @@ class WithdrawalIncreaseRequest(BaseModel):
 
 class AgoraTokenRequest(BaseModel):
     channel_name: str
-    uid: int = 0
 
 
 class SupportReplyRequest(BaseModel):

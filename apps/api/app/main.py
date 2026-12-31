@@ -31,6 +31,10 @@ async def _sweeper_loop():
                 logger.info("Marked %s creators offline", flipped)
             # Every ~2 minutes, settle recharges the user may have abandoned after paying.
             ticks += 1
+            if ticks % 60 == 0:
+                from app.services import account_deletion_service
+
+                await account_deletion_service.process_due()
             if ticks % 2 == 0:
                 from app.services import payment_service
 
@@ -52,6 +56,12 @@ async def lifespan(app: FastAPI):
     from app.services import presence_service
 
     await presence_service.ensure_redis_or_warn()
+    try:
+        resumed = await call_service.resume_live_calls()
+        if resumed:
+            logger.info("Resumed billing for %s live calls", resumed)
+    except Exception:
+        logger.exception("could not resume live calls")
     task = asyncio.create_task(_sweeper_loop())
     logger.info("Simple Talk API started")
     yield

@@ -7,8 +7,15 @@ class SocketService {
   private socket: Socket | null = null;
   private heartbeat?: ReturnType<typeof setInterval>;
 
-  connect(userId: string) {
-    if (this.socket?.connected) return;
+  private userId: string | null = null;
+  private token: string | null = null;
+
+  /** The server takes the identity from the login token, never from an id. */
+  connect(userId: string, token: string) {
+    const sameUser = this.userId === userId;
+    this.userId = userId;
+    this.token = token;
+    if (this.socket?.connected && sameUser) return;
     // A previous socket may exist but be disconnected (network blip, server
     // restart). Tear it down first or every reconnect leaks a client and the
     // server keeps a stale sid mapping for this user.
@@ -27,21 +34,20 @@ class SocketService {
       reconnectionDelayMax: 10000,
     });
     this.socket.on("connect", () => {
-      this.socket?.emit("authenticate", { user_id: userId });
+      this.socket?.emit("authenticate", { token: this.token });
       if (this.heartbeat) clearInterval(this.heartbeat);
       this.heartbeat = setInterval(() => {
         this.socket?.emit("heartbeat");
       }, 20000);
     });
-    // Emit a heartbeat immediately so presence is established without waiting
-    // for the first interval -- otherwise a creator can look offline for 20s.
-    this.socket.on("connect", () => this.socket?.emit("heartbeat"));
   }
 
   disconnect() {
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.socket?.disconnect();
     this.socket = null;
+    this.userId = null;
+    this.token = null;
   }
 
   on(event: string, handler: (...args: any[]) => void) {

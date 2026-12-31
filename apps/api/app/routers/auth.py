@@ -378,9 +378,7 @@ async def request_account_deletion(body: AccountDeletionRequest, request: Reques
 
 @router.post("/delete-account")
 async def delete_account(user: dict = Depends(require_user)):
-    db = get_db()
-    await db.users.update_one(
-        {"user_id": user["user_id"]},
-        {"$set": {"is_suspended": True, "deleted": True, "phone": f"deleted_{user['user_id']}"}},
-    )
+    from app.services import account_deletion_service
+
+    await account_deletion_service.schedule_own_deletion(user)
     return {"success": True, "message": "Account scheduled for deletion"}

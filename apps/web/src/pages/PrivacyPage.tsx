@@ -49,13 +49,14 @@ export default function PrivacyPage() {
       <ul>
         <li><strong>Spendable balance.</strong> Prepaid credit used to settle audio, video, and gift fees.</li>
         <li><strong>Facilitation history.</strong> Transaction logs kept for billing, disputes, and fraud checks.</li>
-        <li><strong>Creator payout details.</strong> The UPI ID a creator submits, used only to remit earnings.</li>
+        <li><strong>Creator payout details.</strong> The UPI ID and bank details a creator submits, used only to remit earnings.</li>
         <li><strong>Gateway metadata.</strong> Order identifiers and payment status from the payment processor. We do not store card numbers or UPI PINs.</li>
       </ul>
       <h3>2.3. Session information</h3>
       <ul>
         <li><strong>Session logs.</strong> Who called, audio or video, start and end time, and duration, used to calculate the fee.</li>
-        <li><strong>Coordination records.</strong> Call status, ratings, reports, and blocks. Simple Talk does not store a chat transcript or a recording of the call.</li>
+        <li><strong>Coordination records.</strong> Call status, ratings, reports, and blocks. Simple Talk does not store a recording of the call.</li>
+        <li><strong>Chat messages.</strong> Messages between a user and a creator are stored so both can read them. Our team may read them to handle safety, support, and disputes.</li>
         <li><strong>Availability and attendance.</strong> Whether a creator is available, on a call, in do-not-disturb, or offline, and whether a ring was answered, declined, missed, or cancelled. This is used for settlement. It is not a future booking.</li>
       </ul>
       <h3>2.4. Technical and device information</h3>

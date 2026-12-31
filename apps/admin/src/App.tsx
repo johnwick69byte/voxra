@@ -12,6 +12,8 @@ import CallLogs from "./pages/CallLogs";
 import Chats from "./pages/Chats";
 import MissedCalls from "./pages/MissedCalls";
 import Support from "./pages/Support";
+import Reports from "./pages/Reports";
+import DeletionRequests from "./pages/DeletionRequests";
 import Broadcast from "./pages/Broadcast";
 import Health from "./pages/Health";
 import Audit from "./pages/Audit";
@@ -40,6 +42,8 @@ function Shell({ children }: { children: React.ReactNode }) {
         <NavLink to="/withdrawal-increases">Limit requests</NavLink>
         <NavLink to="/referrals">Creator referrals</NavLink>
         <NavLink to="/support">Support</NavLink>
+        <NavLink to="/reports">Reports</NavLink>
+        <NavLink to="/deletion-requests">Deletion requests</NavLink>
         <NavLink to="/broadcast">Broadcast</NavLink>
         <NavLink to="/audit">Audit</NavLink>
         <NavLink to="/health">Health</NavLink>
@@ -76,6 +80,8 @@ export default function App() {
         <Route path="/withdrawal-increases" element={<Shell><WithdrawalIncreases /></Shell>} />
         <Route path="/referrals" element={<Shell><Referrals /></Shell>} />
         <Route path="/support" element={<Shell><Support /></Shell>} />
+        <Route path="/reports" element={<Shell><Reports /></Shell>} />
+        <Route path="/deletion-requests" element={<Shell><DeletionRequests /></Shell>} />
         <Route path="/broadcast" element={<Shell><Broadcast /></Shell>} />
         <Route path="/audit" element={<Shell><Audit /></Shell>} />
         <Route path="/wallets" element={<Shell><Wallets /></Shell>} />

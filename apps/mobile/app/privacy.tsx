@@ -14,7 +14,7 @@ export default function Privacy() {
           </AppText>
           <AppText style={styles.h}>Data we collect</AppText>
           <AppText style={styles.body}>
-            Account details (phone number, name, username, profile photo, bio, fan or creator role), creator verification selfie, rates and availability, device push tokens, call metadata (who called, audio or video, duration, rates, status), ratings, reports, blocks, wallet balances, recharge order IDs, gift amounts, commission, UPI ID for withdrawals, referral codes, and support messages. Microphone and camera are used only during a call, with your permission. We do not store a recording of the call.
+            Account details (phone number, name, username, profile photo, bio, fan or creator role), creator verification selfie, rates and availability, device push tokens, call metadata (who called, audio or video, duration, rates, status), ratings, reports, blocks, wallet balances, recharge order IDs, gift amounts, commission, UPI ID and bank details for withdrawals, referral codes, chat messages, and support messages. Our team may read chat messages to handle safety, support, and disputes. Microphone and camera are used only during a call, with your permission. We do not store a recording of the call.
           </AppText>
           <AppText style={styles.h}>How we use data</AppText>
           <AppText style={styles.body}>

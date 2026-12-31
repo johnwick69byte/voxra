@@ -84,13 +84,15 @@ export default function DeleteAccountPage() {
       </p>
       <h3>What data is deleted?</h3>
       <p>
-        Your profile, call history, and wallet transaction history are removed from the production
-        account. Simple Talk does not keep a chat log or a recording of the call.
+        Your name, phone number, profile, photos, verification, payout details, follows,
+        notifications, support messages, and the text of the chat messages you sent. Simple Talk does
+        not keep a recording of any call.
       </p>
       <h3>What may be kept</h3>
       <p>
-        Some records can remain for a limited time where the law requires it, including financial
-        audit, fraud prevention, disputes, and tax. Those records are not used to run the account.
+        Call, wallet, and withdrawal records can remain for financial audit, fraud prevention,
+        disputes, and tax. Call records no longer show your name or photo. These records are not used
+        to run the account.
       </p>
 
       <div className="notice">

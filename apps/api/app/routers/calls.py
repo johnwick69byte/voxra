@@ -84,7 +84,6 @@ async def reconnect(call_id: str, user: dict = Depends(require_user)):
     """Cancel disconnect grace after peer recovers."""
     from app.services import disconnect_service
     from app.core.database import get_db
-    from fastapi import HTTPException
 
     db = get_db()
     call = await db.call_records.find_one({"call_id": call_id}, {"_id": 0})
@@ -98,18 +97,14 @@ async def gift(call_id: str, body: GiftRequest, user: dict = Depends(require_use
     db = get_db()
     call = await db.call_records.find_one({"call_id": call_id}, {"_id": 0})
     if not call or call["status"] != "LIVE":
-        from fastapi import HTTPException
         raise HTTPException(400, "Call not live")
     if call["caller_id"] != user["user_id"]:
-        from fastapi import HTTPException
         raise HTTPException(403, "Only caller can gift")
     amount = float(body.amount)
     if amount <= 0:
-        from fastapi import HTTPException
         raise HTTPException(400, "Invalid amount")
     updated = await wallet_service.atomic_debit(user["user_id"], amount)
     if not updated:
-        from fastapi import HTTPException
         raise HTTPException(402, "Insufficient balance")
     commission = wallet_service.calculate_commission(amount)
     await wallet_service.credit_earnings(call["receiver_id"], commission["model_earnings"])
@@ -171,8 +166,9 @@ async def review(call_id: str, body: ReviewRequest, user: dict = Depends(require
     db = get_db()
     call = await db.call_records.find_one({"call_id": call_id}, {"_id": 0})
     if not call or call["caller_id"] != user["user_id"]:
-        from fastapi import HTTPException
         raise HTTPException(403, "Not allowed")
+    if not call.get("live_at"):
+        raise HTTPException(400, "You can review a call only after it connected")
     await db.reviews.update_one(
         {"call_id": call_id},
         {
@@ -200,7 +196,6 @@ async def report_call(call_id: str, request: Request, user: dict = Depends(requi
     db = get_db()
     call = await db.call_records.find_one({"call_id": call_id}, {"_id": 0})
     if not call or user["user_id"] not in (call["caller_id"], call["receiver_id"]):
-        from fastapi import HTTPException
         raise HTTPException(403, "Not allowed")
     reported = call["receiver_id"] if user["user_id"] == call["caller_id"] else call["caller_id"]
     await db.reports.insert_one(

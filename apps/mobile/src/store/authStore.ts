@@ -90,7 +90,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const canUseCache = !!cachedUser?.user_id && !!cachedUser?.profile_complete;
     if (canUseCache) {
       set({ user: cachedUser, loading: false });
-      socketService.connect(cachedUser.user_id);
+      socketService.connect(cachedUser.user_id, token);
     }
 
     try {
@@ -110,7 +110,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return;
       }
       set({ token, user, loading: false, hydrationError: null });
-      socketService.connect(user.user_id);
+      socketService.connect(user.user_id, token);
     } catch (error: any) {
       if (get().token !== token) return;
 
@@ -142,7 +142,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   setSession: async (token, user) => {
     await writeSession(token, user);
     set({ token, user, loading: false, hydrationError: null });
-    socketService.connect(user.user_id);
+    socketService.connect(user.user_id, token);
   },
   refreshMe: async () => {
     const res = await authAPI.me();

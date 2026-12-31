@@ -298,30 +298,21 @@ async def _settle_fan_message(db, message: dict, conv: dict) -> None:
     debit_tx_id = f"tx_{message_id}_debit"
     commission_id = f"pcom_{message_id}"
 
-    existing_credit = await db.transactions.find_one(
-        {"transaction_id": credit_tx_id}, {"_id": 0, "transaction_id": 1}
+    await wallet_service.credit_earnings_once(
+        user_id=conv["creator_id"],
+        amount=creator_cut,
+        tx_type="CHAT_CREDIT",
+        description="Chat earnings",
+        metadata={
+            "message_id": message_id,
+            "conversation_id": conv["conversation_id"],
+            "fan_id": conv["fan_id"],
+        },
+        transaction_id=credit_tx_id,
     )
-    if not existing_credit:
-        await wallet_service.credit_earnings(conv["creator_id"], creator_cut)
-        await wallet_service.insert_transaction(
-            user_id=conv["creator_id"],
-            tx_type="CHAT_CREDIT",
-            amount=creator_cut,
-            description="Chat earnings",
-            metadata={
-                "message_id": message_id,
-                "conversation_id": conv["conversation_id"],
-                "fan_id": conv["fan_id"],
-            },
-            transaction_id=credit_tx_id,
-        )
 
-    existing_comm = await db.platform_commissions.find_one(
-        {"commission_id": commission_id}, {"_id": 0, "commission_id": 1}
-    )
-    if not existing_comm and platform_cut > 0:
-        await wallet_service.add_platform_balance(platform_cut)
-        await wallet_service.record_platform_commission(
+    if platform_cut > 0:
+        await wallet_service.add_commission_once(
             commission_type="CHAT_COMMISSION",
             amount=platform_cut,
             source_id=message_id,

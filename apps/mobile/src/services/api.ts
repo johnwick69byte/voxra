@@ -122,6 +122,7 @@ export const callsAPI = {
   billMinute: (callId: string, current_minute: number) =>
     api.post(`/calls/${callId}/bill-minute`, { current_minute }),
   end: (callId: string) => api.post(`/calls/${callId}/end`),
+  mediaToken: (channel_name: string) => api.post("/agora/token", { channel_name }),
   handleDisconnect: (callId: string) => api.post(`/calls/${callId}/handle-disconnect`),
   reconnect: (callId: string) => api.post(`/calls/${callId}/reconnect`),
   active: (config?: AxiosRequestConfig) => api.get("/calls/active", config),

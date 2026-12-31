@@ -91,6 +91,7 @@ def world(monkeypatch):
             {"user_id": "creator", "device_push_token": "tok", "platform": "android"}
         ),
         transactions=Collection(),
+        blocks=Collection(),
     )
     w = SimpleNamespace(db=db, events=[], pushes=[])
 

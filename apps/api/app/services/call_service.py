@@ -301,6 +301,8 @@ async def initiate_call(*, caller: dict, receiver_id: str, call_type: str) -> di
         "channel_name": channel_name,
         "status": "RINGING",
         "rate_per_minute": rate,
+        # Lets the caller see their own camera while the other phone rings.
+        "agora_app_id": settings.agora_app_id,
     }
 
 

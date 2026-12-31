@@ -2,12 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { View, FlatList, StyleSheet } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { reviewsAPI } from "../src/services/api";
-import { AppText, EmptyState, ScreenHeader } from "../src/components/ui";
+import { AppText, CreatorRowSkeleton, EmptyState, ErrorState, ScreenHeader } from "../src/components/ui";
 import { theme } from "../src/theme/tokens";
 
 export default function ReviewsScreen() {
   const { id, name } = useLocalSearchParams<{ id: string; name?: string }>();
-  const [reviews, setReviews] = useState<any[]>([]);
+  const [reviews, setReviews] = useState<any[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [stats, setStats] = useState<any>(null);
 
   const load = useCallback(async () => {
@@ -18,8 +19,9 @@ export default function ReviewsScreen() {
       ]);
       setReviews(r.data.reviews || []);
       setStats(s.data);
+      setFailed(false);
     } catch {
-      /* ignore */
+      setFailed(true);
     }
   }, [id]);
 
@@ -39,10 +41,21 @@ export default function ReviewsScreen() {
       ) : null}
 
       <FlatList
-        data={reviews}
+        data={reviews || []}
         keyExtractor={(r, i) => String(r.review_id || r.call_id || i)}
         contentContainerStyle={{ padding: 16, paddingBottom: 40, gap: 8 }}
-        ListEmptyComponent={<EmptyState title="No reviews yet" subtitle="Be the first to review." />}
+        ListEmptyComponent={
+          reviews ? (
+            <EmptyState title="No reviews yet" subtitle="You can rate a creator after a call." />
+          ) : failed ? (
+            <ErrorState message="Check your connection and try again." onRetry={load} />
+          ) : (
+            <View>
+              <CreatorRowSkeleton />
+              <CreatorRowSkeleton />
+            </View>
+          )
+        }
         renderItem={({ item }) => (
           <View style={styles.row}>
             <AppText style={styles.stars}>{"★".repeat(item.rating || 0)}</AppText>

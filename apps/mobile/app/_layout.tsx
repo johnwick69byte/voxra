@@ -6,6 +6,8 @@ import * as SplashScreen from "expo-splash-screen";
 import Toast from "react-native-toast-message";
 import { useAuthStore } from "../src/store/authStore";
 import { useCallStore } from "../src/store/callStore";
+import { endCall } from "../src/services/callSession";
+import { registerCallForegroundTask } from "../src/services/CallForegroundService";
 import { socketService } from "../src/services/socket";
 import {
   consumePendingCall,
@@ -17,6 +19,7 @@ import { subscribeCallRoute } from "../src/services/callRouter";
 import { subscribeNavigation } from "../src/services/navigationQueue";
 import { theme } from "../src/theme/tokens";
 import { useAppFonts } from "../src/theme/fonts";
+import { CallOverlay } from "../src/components/call/CallOverlay";
 import { ForceUpdateGate } from "../src/components/ForceUpdateGate";
 import {
   registerDevicePushToken,
@@ -51,6 +54,7 @@ export default function RootLayout() {
     // Notification channels must exist before the first push. The incoming
     // channel owns the custom sound and the white silhouette icon.
     ensureNotificationChannels();
+    registerCallForegroundTask();
     const unsub = registerNotifeeForeground();
     return () => {
       unsub?.();
@@ -67,6 +71,7 @@ export default function RootLayout() {
     }
     if (!loading && hadSession.current) {
       hadSession.current = false;
+      endCall({ review: false });
       router.replace("/(auth)/login");
     }
   }, [token, loading, router]);
@@ -397,7 +402,7 @@ export default function RootLayout() {
           backgroundColor: theme.colors.background,
         }}
       >
-        <ActivityIndicator color={theme.colors.brand} size="large" />
+        <ActivityIndicator color={theme.colors.brandLight} size="large" />
       </View>
     );
   }
@@ -420,10 +425,6 @@ export default function RootLayout() {
           name="incoming-call"
           options={{ presentation: "fullScreenModal", gestureEnabled: false }}
         />
-        <Stack.Screen
-          name="call-screen"
-          options={{ presentation: "fullScreenModal", gestureEnabled: false }}
-        />
         <Stack.Screen name="creator/[id]" />
         <Stack.Screen name="pricing-setup" />
         <Stack.Screen name="creator-photos" />
@@ -441,6 +442,7 @@ export default function RootLayout() {
         <Stack.Screen name="privacy" />
         <Stack.Screen name="terms" />
       </Stack>
+      <CallOverlay />
       <Toast />
     </>
   );

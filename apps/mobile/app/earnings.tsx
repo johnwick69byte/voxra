@@ -1,8 +1,9 @@
 import { useCallback, useState } from "react";
-import { View, StyleSheet, ScrollView, Pressable } from "react-native";
+import { View, StyleSheet, ScrollView } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { earningsAPI, withdrawalAPI } from "../src/services/api";
-import { AppText, EmptyState, ScreenHeader } from "../src/components/ui";
+import { AppText, Chip, ErrorState, payoutBadge, ScreenHeader, StatusBadge } from "../src/components/ui";
+import { clock } from "../src/utils/money";
 import { theme } from "../src/theme/tokens";
 
 const PERIODS = ["day", "week", "month"] as const;
@@ -17,6 +18,7 @@ export default function EarningsScreen() {
   const [calls, setCalls] = useState<any[]>([]);
   const [gifts, setGifts] = useState<any>({ gifts: [], total_gifts: 0, total_gift_amount: 0 });
   const [requests, setRequests] = useState<any[]>([]);
+  const [failed, setFailed] = useState(false);
   const [period, setPeriod] = useState<(typeof PERIODS)[number]>("month");
 
   const load = useCallback(async () => {
@@ -34,16 +36,22 @@ export default function EarningsScreen() {
     setRequests(r.data.requests || []);
   }, [period]);
 
+  const refresh = useCallback(
+    () => load().then(() => setFailed(false), () => setFailed(true)),
+    [load]
+  );
+
   useFocusEffect(
     useCallback(() => {
-      load().catch(() => {});
-    }, [load])
+      refresh();
+    }, [refresh])
   );
 
   return (
     <View style={styles.wrap}>
       <ScreenHeader title="Earnings" />
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }} showsVerticalScrollIndicator={false}>
+        {failed ? <ErrorState message="Could not load your earnings." onRetry={refresh} /> : null}
         <View style={styles.grid}>
           <Metric label="Available" value={inr(overview.available_balance)} highlight />
           <Metric label="Lifetime" value={inr(overview.total_earnings)} />
@@ -54,11 +62,12 @@ export default function EarningsScreen() {
         <AppText variant="label" style={styles.section}>Call earnings</AppText>
         <View style={styles.chips}>
           {PERIODS.map((p) => (
-            <Pressable key={p} onPress={() => setPeriod(p)} style={[styles.chip, period === p && styles.chipOn]}>
-              <AppText style={{ color: period === p ? theme.colors.onBrand : theme.colors.text, fontSize: 13 }}>
-                {p === "day" ? "Daily" : p === "week" ? "Weekly" : "Monthly"}
-              </AppText>
-            </Pressable>
+            <Chip
+              key={p}
+              label={p === "day" ? "Daily" : p === "week" ? "Weekly" : "Monthly"}
+              on={period === p}
+              onPress={() => setPeriod(p)}
+            />
           ))}
         </View>
         <View style={styles.card}>
@@ -82,7 +91,7 @@ export default function EarningsScreen() {
                 <View style={{ flex: 1 }}>
                   <AppText style={styles.lineLabel}>{c.caller_name}</AppText>
                   <AppText variant="caption">
-                    {c.call_type} · {Math.floor((c.duration_seconds || 0) / 60)}m
+                    {c.call_type === "VIDEO" ? "Video" : "Audio"} · {clock(c.duration_seconds)}
                   </AppText>
                 </View>
                 <AppText style={styles.lineVal}>{inr(c.model_earnings)}</AppText>
@@ -123,11 +132,7 @@ export default function EarningsScreen() {
                   </AppText>
                   <AppText variant="caption">{w.upi_id}</AppText>
                 </View>
-                <View style={[styles.status, w.status === "PAID" && styles.statusPaid]}>
-                  <AppText variant="caption" color={w.status === "PAID" ? theme.colors.success : theme.colors.warning}>
-                    {w.status}
-                  </AppText>
-                </View>
+                <StatusBadge {...payoutBadge(w.status)} />
               </View>
             ))
           ) : (
@@ -163,15 +168,6 @@ const styles = StyleSheet.create({
   metricVal: { fontFamily: theme.font.display, fontSize: 22, color: theme.colors.text, marginTop: 6 },
   section: { marginTop: 24, marginBottom: 10 },
   chips: { flexDirection: "row", gap: 8, marginBottom: 12 },
-  chip: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: theme.radius.full,
-    backgroundColor: theme.colors.backgroundElevated,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  chipOn: { backgroundColor: theme.colors.brand, borderColor: theme.colors.brand },
   card: {
     backgroundColor: theme.colors.surface,
     borderRadius: 16,
@@ -197,12 +193,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingVertical: 12,
   },
-  status: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    backgroundColor: "rgba(217,119,6,0.12)",
-  },
-  statusPaid: { backgroundColor: "rgba(34,197,94,0.12)" },
   muted: { marginVertical: 12 },
 });

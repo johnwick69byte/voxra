@@ -2,20 +2,22 @@ import { useEffect, useRef, useState } from "react";
 import {
   View,
   StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
+  Keyboard,
   Pressable,
+  ScrollView,
   TextInput,
+  useWindowDimensions,
 } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Toast from "react-native-toast-message";
 import { authAPI } from "../../src/services/api";
 import { useAuthStore } from "../../src/store/authStore";
 import { PrimaryButton } from "../../src/components/PrimaryButton";
-import { AppText } from "../../src/components/ui";
+import { AppText, KeyboardScreen } from "../../src/components/ui";
 import { theme } from "../../src/theme/tokens";
 import { APP_NAME } from "../../src/theme/brand";
 
@@ -51,6 +53,18 @@ export default function LoginScreen() {
   const otpDigits = otp.replace(/\D/g, "");
   const phoneOk = digits.length === 10 && "6789".includes(digits[0]);
   const otpOk = otpDigits.length === 4;
+
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    const shown = Keyboard.addListener("keyboardDidShow", () => setTyping(true));
+    const hidden = Keyboard.addListener("keyboardDidHide", () => setTyping(false));
+    return () => {
+      shown.remove();
+      hidden.remove();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -149,15 +163,22 @@ export default function LoginScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
-      <LinearGradient colors={[...theme.gradients.hero]} style={styles.hero}>
+    <KeyboardScreen>
+      <ScrollView contentContainerStyle={{ flexGrow: 1 }} keyboardShouldPersistTaps="handled" bounces={false}>
+      <LinearGradient colors={[...theme.gradients.hero]} style={[
+          styles.hero,
+          // With the keyboard up, the fields and the button need the room.
+          typing
+            ? { paddingTop: insets.top + 12, paddingBottom: 40 }
+            : { paddingTop: insets.top + 56, minHeight: height * 0.42 },
+        ]}
+      >
         <AppText style={styles.brand}>{APP_NAME}</AppText>
-        <AppText style={styles.tagline}>
-          Instant voice & video with creators you love.
-        </AppText>
+        {typing ? null : (
+          <AppText style={styles.tagline}>
+            Instant voice & video with creators you love.
+          </AppText>
+        )}
       </LinearGradient>
       <Animated.View entering={FadeInDown.duration(420)} style={styles.sheet}>
         <AppText variant="label" style={{ marginBottom: 8 }}>
@@ -233,7 +254,7 @@ export default function LoginScreen() {
               disabled={cooldown > 0 || loading}
               style={{ marginTop: 14, alignItems: "center", opacity: cooldown > 0 ? 0.5 : 1 }}
             >
-              <AppText variant="caption" color={theme.colors.brand}>
+              <AppText variant="caption" color={theme.colors.brandLight}>
                 {cooldown > 0 ? `Resend OTP in ${cooldown}s` : "Resend OTP"}
               </AppText>
             </Pressable>
@@ -252,16 +273,15 @@ export default function LoginScreen() {
           </>
         ) : null}
       </Animated.View>
-    </KeyboardAvoidingView>
+      </ScrollView>
+    </KeyboardScreen>
   );
 }
 
 const styles = StyleSheet.create({
   hero: {
-    paddingTop: 88,
     paddingHorizontal: 28,
     paddingBottom: 56,
-    minHeight: "44%",
   },
   brand: {
     fontFamily: theme.font.display,

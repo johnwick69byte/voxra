@@ -105,6 +105,14 @@ export async function declineCallFromNotification(callId: string, declineToken: 
   await cancelCallNotification(callId);
 }
 
+/** Tap on the ongoing-call notification, or its End call button. */
+export function handleOngoingCallPress(actionId?: string) {
+  const { endCall, expandCall } = require("./callSession");
+  const { END_CALL_ACTION } = require("./CallForegroundService");
+  if (actionId === END_CALL_ACTION) endCall();
+  else expandCall();
+}
+
 export function registerNotifeeForeground() {
   const notifee = getNotifee();
   if (!notifee) return () => {};
@@ -113,6 +121,11 @@ export function registerNotifeeForeground() {
   return notifee.onForegroundEvent(async ({ type, detail }: any) => {
     if (type !== EventType.PRESS && type !== EventType.ACTION_PRESS) return;
     const data = detail.notification?.data || {};
+
+    if (data.type === "ongoing_call") {
+      handleOngoingCallPress(detail.pressAction?.id);
+      return;
+    }
 
     if (data.type === "incoming_call") {
       if (detail.pressAction?.id === "decline") {

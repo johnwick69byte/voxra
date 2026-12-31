@@ -16,6 +16,7 @@
 
 import { Platform } from "react-native";
 import type { CallRoutePayload } from "./callRouter";
+import { notificationTarget } from "./notificationTarget";
 import { isChatThreadOpen } from "./activeChat";
 
 type PushData = CallRoutePayload & {
@@ -154,11 +155,12 @@ export async function displayGeneralNotification(data: PushData): Promise<void> 
 export async function routeGeneralNotification(data: PushData): Promise<void> {
   if (!data?.type || data.type === "incoming_call") return;
 
-  // A chat tap opens that thread. Everything else stays on the notification list.
-  const target =
-    data.type === "CHAT_MESSAGE" && data.conversation_id
-      ? `/chat/${data.conversation_id}`
-      : "/notifications";
+  if (data.type === "ongoing_call") {
+    const { handleOngoingCallPress } = require("./IncomingCallService");
+    handleOngoingCallPress();
+    return;
+  }
+  const target = notificationTarget(data) || "/notifications";
   try {
     const { queueNavigation } = require("./navigationQueue");
     queueNavigation(target);

@@ -1,6 +1,5 @@
-import { useState } from "react";
-import { Image, StyleSheet, View, ViewStyle } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { StyleSheet, View, ViewStyle } from "react-native";
+import { Photo } from "./Photo";
 import { theme } from "../../theme/tokens";
 
 export function Avatar({
@@ -14,46 +13,18 @@ export function Avatar({
   size?: number;
   style?: ViewStyle;
 }) {
-  const [failedUri, setFailedUri] = useState<string | null>(null);
-  const imageUri = typeof uri === "string" ? uri.trim() : "";
-  const showImage = !!imageUri && failedUri !== imageUri;
-  const label = name?.trim() || "Profile";
-
   return (
     <View
       accessibilityRole="image"
-      accessibilityLabel={label}
-      style={[
-        {
-          width: size,
-          height: size,
-          borderRadius: size * 0.32,
-          overflow: "hidden",
-          backgroundColor: theme.colors.surface,
-        },
-        style,
-      ]}
+      accessibilityLabel={name?.trim() || "Profile"}
+      style={[styles.box, { width: size, height: size, borderRadius: size * 0.32 }, style]}
     >
-      {showImage ? (
-        <Image
-          source={{ uri: imageUri }}
-          style={{ width: size, height: size }}
-          resizeMode="cover"
-          onError={() => setFailedUri(imageUri)}
-        />
-      ) : (
-        <View style={[styles.fallback, { width: size, height: size }]}>
-          <Ionicons name="person" size={Math.round(size * 0.46)} color={theme.colors.brandLight} />
-        </View>
-      )}
+      <Photo uri={uri} style={styles.fill} iconSize={Math.round(size * 0.46)} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  fallback: {
-    backgroundColor: theme.colors.backgroundElevated,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  box: { overflow: "hidden", backgroundColor: theme.colors.surface },
+  fill: { width: "100%", height: "100%" },
 });

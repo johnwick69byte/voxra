@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { View, StyleSheet, Image, ScrollView } from "react-native";
+import { View, StyleSheet, ScrollView } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PrimaryButton } from "../src/components/PrimaryButton";
-import { AppText } from "../src/components/ui";
+import { AppText, Photo } from "../src/components/ui";
 import { theme } from "../src/theme/tokens";
 import { useAuthStore } from "../src/store/authStore";
 import { creatorsAPI } from "../src/services/api";
@@ -80,11 +80,11 @@ export default function PendingApproval() {
               Gesture: {gesture} finger{gesture === 1 ? "" : "s"}
             </AppText>
           ) : null}
-          {selfie ? <Image source={{ uri: selfie }} style={styles.selfie} /> : null}
+          {selfie ? <Photo uri={selfie} style={styles.selfie} /> : null}
           {images.length ? (
             <View style={styles.row}>
               {images.map((url) => (
-                <Image key={url} source={{ uri: url }} style={styles.thumb} />
+                <Photo key={url} uri={url} style={styles.thumb} />
               ))}
             </View>
           ) : null}

@@ -39,3 +39,9 @@ export function formatWhen(value?: string | null) {
   const day = formatDay(date);
   return day === "Today" ? formatClock(date) : day;
 }
+
+/** "Today, 4:12 PM". For records, where the time always matters. */
+export function formatWhenFull(value?: string | null) {
+  const date = parseServerTime(value);
+  return date ? `${formatDay(date)}, ${formatClock(date)}` : "";
+}

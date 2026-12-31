@@ -70,6 +70,43 @@ async def earnings_overview(user: dict = Depends(require_creator)):
     }
 
 
+@router.get("/today")
+async def earnings_today(tz_offset_minutes: int = 330, user: dict = Depends(require_creator)):
+    """Today's earnings and calls. The day starts at midnight where the creator is.
+
+    `tz_offset_minutes` is minutes ahead of UTC, 330 for India.
+    """
+    db = get_db()
+    uid = user["user_id"]
+    offset = timedelta(minutes=max(-720, min(840, tz_offset_minutes)))
+    local = datetime.now(timezone.utc) + offset
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0) - offset
+
+    rows = await db.transactions.aggregate(
+        [
+            {
+                "$match": {
+                    "user_id": uid,
+                    "type": {"$in": [*_EARN_TYPES, "CHAT_CREDIT"]},
+                    "created_at": {"$gte": start},
+                }
+            },
+            {"$group": {"_id": None, "total": {"$sum": "$amount"}}},
+        ]
+    ).to_list(1)
+    today = {"receiver_id": uid, "created_at": {"$gte": start}}
+    return {
+        "success": True,
+        "earnings": round(rows[0]["total"], 2) if rows else 0.0,
+        "calls_taken": await db.call_records.count_documents(
+            {**today, "status": {"$in": ["LIVE", *_ENDED, "ENDED_DISCONNECT"]}}
+        ),
+        "calls_missed": await db.call_records.count_documents(
+            {**today, "status": {"$in": ["MISSED", "CANCELLED"]}}
+        ),
+    }
+
+
 @router.get("/breakdown")
 async def earnings_breakdown(period: str = "month", user: dict = Depends(require_creator)):
     db = get_db()

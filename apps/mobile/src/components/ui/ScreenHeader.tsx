@@ -29,6 +29,8 @@ export function ScreenHeader({
         onPress={onBack || (() => router.back())}
         style={styles.back}
         hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="Back"
       >
         <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
       </Pressable>

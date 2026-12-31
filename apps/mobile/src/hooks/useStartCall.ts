@@ -1,8 +1,11 @@
 import { useCallback, useRef, useState } from "react";
-import { Alert } from "react-native";
 import { useRouter } from "expo-router";
+import { Alert } from "react-native";
+import { openCallScreen } from "../services/callNavigation";
+import { expandCall, hasCall } from "../services/callSession";
 import Toast from "react-native-toast-message";
 import { callsAPI, creatorsAPI } from "../services/api";
+import { firmFeedback } from "../utils/haptics";
 import { ensureCallDisclaimer } from "../services/callDisclaimer";
 import { ensureCallPermissions, explainPermissionFailure } from "../services/permissions";
 
@@ -23,16 +26,22 @@ export function useStartCall() {
     async ({
       creatorId,
       name,
+      picture,
       callType,
-      returnTo,
     }: {
       creatorId: string;
       name?: string;
+      picture?: string | null;
       callType: CallType;
-      returnTo?: "chat";
     }) => {
       if (inFlight.current || !creatorId) return;
+      if (hasCall()) {
+        Toast.show({ type: "info", text1: "You're already in a call" });
+        expandCall();
+        return;
+      }
       inFlight.current = true;
+      firmFeedback();
       setBusy(true);
       try {
         const agreed = await ensureCallDisclaimer();
@@ -50,19 +59,28 @@ export function useStartCall() {
           return;
         }
         const res = await callsAPI.initiate(creatorId, callType);
-        router.push({
-          pathname: "/call-screen",
-          params: {
-            callId: res.data.call_id,
-            channelName: res.data.channel_name,
-            callType,
-            role: "caller",
-            peerName: name || "Creator",
-            peerId: creatorId,
-            ...(returnTo ? { returnTo } : {}),
-          },
+        openCallScreen({
+          callId: res.data.call_id,
+          channelName: res.data.channel_name,
+          callType,
+          role: "caller",
+          peerName: name || "Creator",
+          peerId: creatorId,
+          peerPicture: picture || "",
+          agoraAppId: res.data.agora_app_id || "",
         });
       } catch (e: any) {
+        if (e?.response?.status === 402) {
+          Alert.alert(
+            "Not enough balance",
+            e.response.data?.detail || "Add money to start this call.",
+            [
+              { text: "Not now", style: "cancel" },
+              { text: "Add money", onPress: () => router.navigate("/(tabs)/wallet") },
+            ]
+          );
+          return;
+        }
         Toast.show({
           type: "error",
           text1: "Cannot start call",

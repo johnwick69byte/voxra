@@ -1,5 +1,5 @@
 import { ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { KeyboardAvoidingView, Pressable, StyleSheet, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -30,9 +30,15 @@ export function OnboardingChrome({
   const goBack = onBack || (() => router.back());
 
   return (
-    <View style={[styles.wrap, { paddingTop: insets.top + 10 }]}>
+    <KeyboardAvoidingView behavior="padding" style={[styles.wrap, { paddingTop: insets.top + 10 }]}>
       <View style={styles.top}>
-        <Pressable onPress={goBack} style={styles.back} hitSlop={8}>
+        <Pressable
+          onPress={goBack}
+          style={styles.back}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+        >
           <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -64,7 +70,7 @@ export function OnboardingChrome({
       ) : (
         <View style={{ height: Math.max(insets.bottom, 12) }} />
       )}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

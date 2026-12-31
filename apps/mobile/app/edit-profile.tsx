@@ -2,26 +2,25 @@ import { useEffect, useState } from "react";
 import {
   View,
   StyleSheet,
-  Image,
   Pressable,
   ScrollView,
   TextInput,
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import Toast from "react-native-toast-message";
 import { authAPI, creatorsAPI } from "../src/services/api";
 import { useAuthStore } from "../src/store/authStore";
-import { AppText } from "../src/components/ui";
+import { AppText, Chip, KeyboardScreen, Photo } from "../src/components/ui";
 import { theme } from "../src/theme/tokens";
 import { CATEGORIES, GENDERS, LANGUAGES } from "../src/constants/creatorProfile";
 
 export default function EditProfile() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { user, token, setSession } = useAuthStore();
   const isCreator = user?.user_type === "creator";
 
@@ -186,22 +185,19 @@ export default function EditProfile() {
   if (loading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator color={theme.colors.brand} size="large" />
+        <ActivityIndicator color={theme.colors.brandLight} size="large" />
       </View>
     );
   }
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: theme.colors.background }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+    <KeyboardScreen>
+      <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
+        <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back">
           <Ionicons name="arrow-back" size={22} color={theme.colors.text} />
         </Pressable>
         <AppText style={styles.headerTitle}>Edit profile</AppText>
-        <Pressable onPress={save} disabled={saving} style={styles.saveBtn}>
+        <Pressable onPress={save} disabled={saving} style={styles.saveBtn} accessibilityRole="button" accessibilityLabel="Save profile">
           {saving ? (
             <ActivityIndicator color={theme.colors.onBrand} size="small" />
           ) : (
@@ -217,9 +213,14 @@ export default function EditProfile() {
       >
         {/* Avatar + identity */}
         <View style={styles.section}>
-          <Pressable onPress={pickAvatar} style={styles.avatarWrap}>
+          <Pressable
+            onPress={pickAvatar}
+            style={styles.avatarWrap}
+            accessibilityRole="button"
+            accessibilityLabel="Change profile photo"
+          >
             {picture ? (
-              <Image source={{ uri: picture }} style={styles.avatar} />
+              <Photo uri={picture} style={styles.avatar} />
             ) : (
               <View style={[styles.avatar, styles.avatarEmpty]}>
                 <Ionicons name="camera" size={26} color={theme.colors.onBrand} />
@@ -251,8 +252,14 @@ export default function EditProfile() {
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                 {images.map((url) => (
                   <View key={url} style={styles.galleryItem}>
-                    <Image source={{ uri: url }} style={styles.galleryImg} />
-                    <Pressable style={styles.galleryRemove} onPress={() => removeGalleryImage(url)}>
+                    <Photo uri={url} style={styles.galleryImg} />
+                    <Pressable
+                      style={styles.galleryRemove}
+                      onPress={() => removeGalleryImage(url)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Remove photo"
+                    >
                       <Ionicons name="close-circle" size={24} color={theme.colors.error} />
                     </Pressable>
                   </View>
@@ -364,7 +371,7 @@ export default function EditProfile() {
           </>
         ) : null}
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardScreen>
   );
 }
 
@@ -386,16 +393,6 @@ function Field({
   );
 }
 
-function Chip({ label, on, onPress }: { label: string; on: boolean; onPress: () => void }) {
-  return (
-    <Pressable onPress={onPress} style={[styles.chip, on && styles.chipOn]}>
-      <AppText style={{ color: on ? theme.colors.onBrand : theme.colors.text, fontSize: 13 }}>
-        {label}
-      </AppText>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   center: {
     flex: 1,
@@ -407,7 +404,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingTop: 56,
     paddingBottom: 14,
     paddingHorizontal: 16,
     backgroundColor: theme.colors.backgroundElevated,
@@ -477,15 +473,6 @@ const styles = StyleSheet.create({
   },
   bio: { height: 120, paddingTop: 14 },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: theme.radius.full,
-    backgroundColor: theme.colors.backgroundElevated,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-  },
-  chipOn: { backgroundColor: theme.colors.brand, borderColor: theme.colors.brand },
   galleryItem: { marginRight: 12, position: "relative" },
   galleryImg: { width: 96, height: 96, borderRadius: 14, backgroundColor: theme.colors.backgroundElevated },
   galleryRemove: { position: "absolute", top: -8, right: -8 },

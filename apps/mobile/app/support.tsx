@@ -1,10 +1,10 @@
 import { useCallback, useState } from "react";
-import { View, StyleSheet, ScrollView, Pressable } from "react-native";
+import { View, StyleSheet, ScrollView } from "react-native";
 import Toast from "react-native-toast-message";
 import { useFocusEffect } from "expo-router";
 import { appAPI } from "../src/services/api";
 import { PrimaryButton } from "../src/components/PrimaryButton";
-import { AppText, Input, ScreenHeader } from "../src/components/ui";
+import { AppText, ErrorState, Input, KeyboardScreen, ScreenHeader, StatusBadge } from "../src/components/ui";
 import { theme } from "../src/theme/tokens";
 
 export default function SupportScreen() {
@@ -12,13 +12,15 @@ export default function SupportScreen() {
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState<any[]>([]);
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const res = await appAPI.supportMessages();
       setHistory(res.data.messages || []);
+      setFailed(false);
     } catch {
-      /* ignore */
+      setFailed(true);
     }
   }, []);
 
@@ -56,7 +58,7 @@ export default function SupportScreen() {
   };
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardScreen>
       <ScreenHeader title="Help & support" />
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
         <AppText variant="subtitle" style={{ marginBottom: 8 }}>
@@ -76,6 +78,7 @@ export default function SupportScreen() {
           <PrimaryButton label="Send to support" onPress={submit} loading={loading} style={{ marginTop: 16 }} />
         </View>
 
+        {failed ? <ErrorState message="Could not load your messages." onRetry={load} /> : null}
         {history.length > 0 ? (
           <>
             <AppText variant="label" style={{ marginTop: 24, marginBottom: 8 }}>
@@ -85,11 +88,10 @@ export default function SupportScreen() {
               <View key={m.message_id} style={styles.msgCard}>
                 <View style={styles.msgHead}>
                   <AppText style={styles.msgSubject}>{m.subject}</AppText>
-                  <View style={[styles.status, m.status === "replied" && styles.statusDone]}>
-                    <AppText variant="caption" color={m.status === "replied" ? theme.colors.success : theme.colors.warning}>
-                      {String(m.status || "open").toUpperCase()}
-                    </AppText>
-                  </View>
+                  <StatusBadge
+                    label={m.status === "replied" ? "Replied" : "Waiting"}
+                    tone={m.status === "replied" ? "good" : "waiting"}
+                  />
                 </View>
                 <AppText variant="caption" style={{ marginTop: 6, lineHeight: 20 }}>
                   {m.message}
@@ -109,12 +111,11 @@ export default function SupportScreen() {
           </>
         ) : null}
       </ScrollView>
-    </View>
+    </KeyboardScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: theme.colors.background },
   card: {
     backgroundColor: theme.colors.surface,
     borderRadius: theme.radius.lg,
@@ -133,13 +134,6 @@ const styles = StyleSheet.create({
   },
   msgHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
   msgSubject: { fontFamily: theme.font.bodyBold, color: theme.colors.text, flex: 1 },
-  status: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    backgroundColor: "rgba(217,119,6,0.12)",
-  },
-  statusDone: { backgroundColor: "rgba(34,197,94,0.12)" },
   reply: {
     marginTop: 12,
     paddingTop: 12,

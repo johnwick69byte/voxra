@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { View, StyleSheet, Image, ActivityIndicator, Pressable } from "react-native";
+import { View, StyleSheet, ActivityIndicator, Pressable } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Toast from "react-native-toast-message";
 import { PrimaryButton } from "../src/components/PrimaryButton";
-import { AppText } from "../src/components/ui";
+import { AppText, Photo } from "../src/components/ui";
 import { theme } from "../src/theme/tokens";
 import { creatorsAPI } from "../src/services/api";
 
@@ -88,7 +88,12 @@ export default function VerificationSelfie() {
 
   return (
     <View style={[styles.wrap, { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 16) }]}>
-      <Pressable onPress={() => router.replace("/creator-photos")} style={styles.back}>
+      <Pressable
+        onPress={() => router.replace("/creator-photos")}
+        style={styles.back}
+        accessibilityRole="button"
+        accessibilityLabel="Back"
+      >
         <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
       </Pressable>
       <AppText variant="caption" color={theme.colors.accent} style={{ marginTop: 10 }}>
@@ -103,7 +108,7 @@ export default function VerificationSelfie() {
 
       <View style={styles.stage}>
         {preview ? (
-          <Image source={{ uri: preview }} style={styles.preview} />
+          <Photo uri={preview} style={styles.preview} />
         ) : (
           <CameraView ref={camRef} style={styles.preview} facing="front" />
         )}

@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import {
+  KeyboardAvoidingView,
   View,
   StyleSheet,
   ScrollView,
@@ -13,7 +14,7 @@ import { useFocusEffect } from "expo-router";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import Toast from "react-native-toast-message";
 import * as Haptics from "expo-haptics";
-import { Screen, AppText } from "../../src/components/ui";
+import { Screen, AppText, ErrorState } from "../../src/components/ui";
 import { PrimaryButton } from "../../src/components/PrimaryButton";
 import { referralAPI, modelReferralAPI } from "../../src/services/api";
 import { useAuthStore } from "../../src/store/authStore";
@@ -30,6 +31,7 @@ export default function ReferralScreen() {
   const [data, setData] = useState<any>(null);
   const [modelData, setModelData] = useState<any>(null);
   const [modelError, setModelError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [applyCode, setApplyCode] = useState("");
   const [modelApplyCode, setModelApplyCode] = useState("");
@@ -37,10 +39,10 @@ export default function ReferralScreen() {
   const [modelApplying, setModelApplying] = useState(false);
 
   const load = useCallback(async () => {
-    setRefreshing(true);
     try {
       const res = await referralAPI.overview();
       setData(res.data);
+      setFailed(false);
       if (isCreator) {
         try {
           const modelRes = await modelReferralAPI.overview();
@@ -54,16 +56,16 @@ export default function ReferralScreen() {
           );
         }
       }
-    } catch (e: any) {
-      Toast.show({
-        type: "error",
-        text1: "Could not load referrals",
-        text2: e?.response?.data?.detail || e.message,
-      });
-    } finally {
-      setRefreshing(false);
+    } catch {
+      setFailed(true);
     }
   }, [isCreator]);
+
+  const pull = async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -440,12 +442,14 @@ export default function ReferralScreen() {
 
   return (
     <Screen ambient padded={false}>
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
       <ScrollView
-        contentContainerStyle={{ paddingBottom: 40 }}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingBottom: 120 }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={load}
+            onRefresh={pull}
             tintColor={theme.colors.brandLight}
           />
         }
@@ -471,8 +475,15 @@ export default function ReferralScreen() {
           </View>
         ) : null}
 
-        {isCreator && tab === "creators" ? renderCreatorsTab() : renderFriendsTab()}
+        {failed && !data ? (
+          <ErrorState message="Could not load your referrals." onRetry={load} />
+        ) : isCreator && tab === "creators" ? (
+          renderCreatorsTab()
+        ) : (
+          renderFriendsTab()
+        )}
       </ScrollView>
+      </KeyboardAvoidingView>
     </Screen>
   );
 }
@@ -481,7 +492,7 @@ const styles = StyleSheet.create({
   tabs: {
     flexDirection: "row",
     marginHorizontal: 24,
-    marginTop: 56,
+    marginTop: 14,
     padding: 4,
     borderRadius: theme.radius.lg,
     backgroundColor: theme.colors.surface,
@@ -498,7 +509,7 @@ const styles = StyleSheet.create({
   tabText: { fontFamily: theme.font.bodySemi, color: theme.colors.textMuted },
   tabTextOn: { color: theme.colors.onBrand },
   hero: { paddingTop: 24, paddingHorizontal: 24, paddingBottom: 12 },
-  heroTop: { paddingTop: 56 },
+  heroTop: { paddingTop: 16 },
   title: {
     fontFamily: theme.font.display,
     fontSize: 32,

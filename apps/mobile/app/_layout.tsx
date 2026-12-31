@@ -35,10 +35,11 @@ import { openCallScreen, buildCallParamsFromActive } from "../src/services/callN
 import {
   consumeIncomingLaunch,
   dismissIncomingCallUi,
+  ringNatively,
   setIncomingCallReady,
   setReceivedCallOnScreen,
 } from "../src/services/incomingCallLaunch";
-import { promptFullScreenCalls } from "../src/services/fullScreenCallPrompt";
+import { promptCallAlerts } from "../src/services/callAlerts";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -105,7 +106,9 @@ export default function RootLayout() {
       // no-op when the permission is already held, so this never re-prompts.
       await ensureAllPermissions();
       await registerDevicePushToken();
-      if (user.user_type === "creator") await promptFullScreenCalls();
+      if (user.user_type === "creator") {
+        await promptCallAlerts(() => router.push("/call-alerts"));
+      }
     })();
 
     /**
@@ -146,6 +149,9 @@ export default function RootLayout() {
         AppState.currentState !== "active" &&
         opts?.action !== "accept"
       ) {
+        // The push normally got there first. When the phone held it back, this
+        // connection is the only thing that knows about the call.
+        if (payload?.decline_token) ringNatively(payload);
         return;
       }
 
@@ -432,6 +438,7 @@ export default function RootLayout() {
         <Stack.Screen name="pending-approval" />
         <Stack.Screen name="call-review" />
         <Stack.Screen name="call-history" />
+        <Stack.Screen name="call-alerts" />
         <Stack.Screen name="chat/[conversationId]" />
         <Stack.Screen name="edit-profile" />
         <Stack.Screen name="notifications" />

@@ -1,5 +1,6 @@
 package com.simple_talk.app
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,8 +10,8 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -39,22 +40,78 @@ object IncomingCallNotifier {
     // FCM can deliver a cancel before its ring, or the same ring twice.
     private val finished = LinkedHashSet<String>()
 
+    fun isTest(data: Map<String, String>): Boolean = data["test"] == "1"
+
+    /** A ring reached this phone, by push or by the app's live connection. */
+    fun onRing(context: Context, data: Map<String, String>, sentTime: Long) {
+        // A test always uses this path, because this path is what it tests.
+        if (IncomingCallAppState.canRingInApp() && !isTest(data)) {
+            IncomingCallApi.confirm(data, false)
+            return
+        }
+        if (show(context, data, sentTime)) IncomingCallApi.confirm(data, false)
+    }
+
+    /** False when nothing new was shown. */
     @Synchronized
-    fun show(context: Context, data: Map<String, String>, sentTime: Long) {
+    fun show(context: Context, data: Map<String, String>, sentTime: Long): Boolean {
         val callId = data["call_id"]
-        if (callId.isNullOrEmpty() || callId in finished || callId == activeCallId) return
+        if (callId.isNullOrEmpty() || callId in finished || callId == activeCallId) return false
         val remaining = remainingMs(data, sentTime)
-        if (remaining <= 0) return
+        if (remaining <= 0) return false
 
         activeCallId?.let { dismiss(context, it) }
         activeCallId = callId
         ensureChannel(context)
         val call = data + (KEY_DEADLINE to (SystemClock.elapsedRealtime() + remaining).toString())
-        try {
-            manager(context).notify(notificationId(callId), buildNotification(context, call, remaining))
-        } catch (error: Exception) {
-            Log.e("IncomingCall", "could not show the ring", error)
+        if (!post(context, call, remaining, true) && !post(context, call, remaining, false)) {
             activeCallId = null
+            return false
+        }
+        openOnLockedPhone(context, call)
+        return true
+    }
+
+    private fun post(
+        context: Context,
+        call: Map<String, String>,
+        remaining: Long,
+        callStyle: Boolean
+    ): Boolean {
+        return try {
+            manager(context).notify(
+                notificationId(call["call_id"] ?: ""),
+                buildNotification(context, call, remaining, callStyle)
+            )
+            true
+        } catch (error: Exception) {
+            Log.e("IncomingCall", "could not show the ring, callStyle=$callStyle", error)
+            false
+        }
+    }
+
+    /**
+     * Android opens the call screen from the notification. Some phones, Xiaomi
+     * among them, ignore that but let an app with their pop-up permission open
+     * it itself. Everywhere else Android ignores this second request. The
+     * screen also has to light up, or a blocked call screen would leave the
+     * notification on a dark phone.
+     */
+    private fun openOnLockedPhone(context: Context, call: Map<String, String>) {
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (power.isInteractive && !keyguard.isKeyguardLocked) return
+        try {
+            if (!power.isInteractive) {
+                @Suppress("DEPRECATION")
+                power.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "simpletalk:ring"
+                ).acquire(10_000)
+            }
+            context.startActivity(callScreenIntent(context, null, call))
+        } catch (error: Exception) {
+            Log.w("IncomingCall", "could not open the call screen directly", error)
         }
     }
 
@@ -65,6 +122,8 @@ object IncomingCallNotifier {
         finished.add(id)
         if (finished.size > MAX_FINISHED) finished.remove(finished.first())
         manager(context).cancel(notificationId(id))
+        // The backup notification, if Firebase drew it.
+        manager(context).cancel(id, 0)
         if (id == activeCallId) activeCallId = null
         IncomingCallActivity.finishIfShowing(id)
     }
@@ -85,44 +144,24 @@ object IncomingCallNotifier {
         return Build.VERSION.SDK_INT < 34 || manager(context).canUseFullScreenIntent()
     }
 
-    fun openFullScreenSettings(context: Context) {
-        if (Build.VERSION.SDK_INT < 34) return
-        try {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                    Uri.parse("package:${context.packageName}")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        } catch (error: Exception) {
-            Log.w("IncomingCall", "no full-screen settings page", error)
-        }
-    }
-
     fun buildNotification(
         context: Context,
         data: Map<String, String>,
-        remaining: Long
+        remaining: Long,
+        callStyle: Boolean = true
     ): Notification {
         val name = data["caller_name"]?.takeIf { it.isNotBlank() } ?: "Someone"
         val video = isVideo(data)
         val open = activityIntent(context, null, data)
-        val caller = Person.Builder().setName(name).setImportant(true).build()
-        val style = NotificationCompat.CallStyle
-            .forIncomingCall(
-                caller,
-                declinePendingIntent(context, data),
-                // Android 12+ ignores an activity started from a receiver, so
-                // Accept has to open an activity directly.
-                activityIntent(context, ACTION_ACCEPT, data)
-            )
-            .setIsVideo(video)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val decline = declinePendingIntent(context, data)
+        // Android 12+ ignores an activity started from a receiver, so Accept
+        // has to open an activity directly.
+        val accept = activityIntent(context, ACTION_ACCEPT, data)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFF0F766E.toInt())
             .setContentTitle(name)
             .setContentText(if (video) "Incoming video call" else "Incoming audio call")
-            .setStyle(style)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -133,7 +172,15 @@ object IncomingCallNotifier {
             .setFullScreenIntent(open, true)
             .setSound(ringtone(context))
             .setVibrate(VIBRATION)
-            .build()
+        if (callStyle) {
+            val caller = Person.Builder().setName(name).setImportant(true).build()
+            builder.setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(caller, decline, accept).setIsVideo(video)
+            )
+        } else {
+            builder.addAction(0, "Decline", decline).addAction(0, "Accept", accept)
+        }
+        val notification = builder.build()
         // Repeat the sound and vibration until the call is answered or ends.
         notification.flags = notification.flags or Notification.FLAG_INSISTENT
         return notification
@@ -163,17 +210,24 @@ object IncomingCallNotifier {
         action: String?,
         data: Map<String, String>
     ): PendingIntent {
-        val intent = Intent(context, IncomingCallActivity::class.java).apply {
+        return PendingIntent.getActivity(
+            context,
+            requestCode(data["call_id"], action ?: "open"),
+            callScreenIntent(context, action, data),
+            pendingFlags()
+        )
+    }
+
+    private fun callScreenIntent(
+        context: Context,
+        action: String?,
+        data: Map<String, String>
+    ): Intent {
+        return Intent(context, IncomingCallActivity::class.java).apply {
             this.action = action
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putCallExtras(data)
         }
-        return PendingIntent.getActivity(
-            context,
-            requestCode(data["call_id"], action ?: "open"),
-            intent,
-            pendingFlags()
-        )
     }
 
     private fun Intent.putCallExtras(data: Map<String, String>) {

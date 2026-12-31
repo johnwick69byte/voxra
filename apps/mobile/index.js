@@ -47,6 +47,8 @@ if (hasFirebaseNative()) {
         await cancelCallNotification(String(data.call_id || ""));
         return;
       }
+      // A test call is drawn natively and does not exist on the server.
+      if (data.test) return;
       if (data.type === "incoming_call") {
         // A notification message is not auto-displayed in the foreground.
         // Route it into the single incoming-call gate instead of drawing a
@@ -71,7 +73,7 @@ if (hasFirebaseNative()) {
         await clearPendingCall(String(data.call_id || ""));
         return;
       }
-      if (data.type !== "incoming_call") return;
+      if (data.type !== "incoming_call" || data.test) return;
       const { savePendingCall } = require("./src/services/IncomingCallService");
       await savePendingCall({ ...data, action: "ring" });
     });

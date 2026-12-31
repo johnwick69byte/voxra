@@ -5,6 +5,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
 
 class IncomingCallModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -31,13 +32,35 @@ class IncomingCallModule(reactContext: ReactApplicationContext) :
         IncomingCallAppState.setInCall(inCall)
     }
 
+    /** A ring that arrived over the socket while the app is not on screen. */
     @ReactMethod
-    fun canUseFullScreen(promise: Promise) {
-        promise.resolve(IncomingCallNotifier.canUseFullScreen(reactApplicationContext))
+    fun ring(call: ReadableMap) {
+        val data = mutableMapOf<String, String>()
+        for ((key, value) in call.entryIterator) {
+            if (value is String) data[key] = value
+        }
+        IncomingCallNotifier.onRing(reactApplicationContext, data, 0)
+    }
+
+    /** Unknown switches are left out of the result. */
+    @ReactMethod
+    fun getAlertStatus(promise: Promise) {
+        val context = reactApplicationContext
+        promise.resolve(
+            Arguments.createMap().apply {
+                putBoolean("notifications", CallAlertSettings.notificationsOn(context))
+                putBoolean("fullScreen", IncomingCallNotifier.canUseFullScreen(context))
+                putBoolean("backgroundRestricted", CallAlertSettings.backgroundRestricted(context))
+                putBoolean("xiaomi", CallAlertSettings.isXiaomi)
+                putBoolean("needsAutostart", CallAlertSettings.needsAutostart)
+                CallAlertSettings.showsOnLockScreen(context)?.let { putBoolean("lockScreen", it) }
+                CallAlertSettings.opensFromBackground(context)?.let { putBoolean("popups", it) }
+            }
+        )
     }
 
     @ReactMethod
-    fun openFullScreenSettings() {
-        IncomingCallNotifier.openFullScreenSettings(reactApplicationContext)
+    fun openAlertSetting(setting: String) {
+        CallAlertSettings.open(reactApplicationContext, setting)
     }
 }

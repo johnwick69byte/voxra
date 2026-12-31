@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from app.core.rate_limit import check_rate_limit
 from app.core.security import require_user
 from app.models.schemas import BillMinuteRequest, GiftRequest, InitiateCallRequest, ReviewRequest
-from app.services import call_service, wallet_service
+from app.services import call_service, ring_service, wallet_service
 from app.core.database import get_db
 from datetime import datetime, timezone
 
@@ -20,6 +20,20 @@ async def initiate(body: InitiateCallRequest, user: dict = Depends(require_user)
         receiver_id=body.receiver_id,
         call_type=body.call_type,
     )
+
+
+@router.post("/test-ring")
+async def start_test_ring(user: dict = Depends(require_user)):
+    """Ring the user's own phone the way a real call would."""
+    allowed = await check_rate_limit(f"calls:test-ring:{user['user_id']}", limit=6, window_seconds=60)
+    if not allowed:
+        raise HTTPException(429, "Please wait a minute before testing again")
+    return await ring_service.start_test(user)
+
+
+@router.get("/test-ring")
+async def test_ring_result(user: dict = Depends(require_user)):
+    return await ring_service.test_result(user["user_id"])
 
 
 @router.post("/{call_id}/accept")
@@ -50,6 +64,14 @@ async def reject_with_token(call_id: str, request: Request):
         user=None,
         decline_token=body.get("decline_token"),
     )
+
+
+@router.post("/{call_id}/ring-receipt")
+async def ring_receipt(call_id: str, request: Request):
+    """The phone got the ring. Sent before any login exists, so it is
+    authorised by the call's own token, like reject-token."""
+    body = await request.json()
+    return await ring_service.record_receipt(call_id, body if isinstance(body, dict) else {})
 
 
 @router.post("/{call_id}/cancel")

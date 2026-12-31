@@ -250,6 +250,9 @@ class AdminLoginRequest(BaseModel):
 class PushTokenRequest(BaseModel):
     device_push_token: str
     platform: str = "android"
+    # The app confirms each ring it receives, so a missing one can be followed
+    # up with a plain notification.
+    ring_receipts: bool = False
 
 
 class BankDetails(BaseModel):

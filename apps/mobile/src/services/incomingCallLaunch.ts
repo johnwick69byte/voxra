@@ -65,16 +65,46 @@ export function setReceivedCallOnScreen(onScreen: boolean) {
   callNative((mod) => mod.setInCall(onScreen));
 }
 
-/** Android 14+ lets users withhold full-screen calls. True when allowed. */
-export async function canShowFullScreenCalls(): Promise<boolean> {
-  if (Platform.OS !== "android") return true;
+/**
+ * Ring natively for a call the socket delivered while the app is not visible.
+ * A push normally does this too; the native side shows whichever is first.
+ */
+export function ringNatively(call: Record<string, unknown>) {
+  const data: Record<string, string> = { type: "incoming_call" };
+  for (const [key, value] of Object.entries(call)) {
+    if (value != null) data[key] = String(value);
+  }
+  callNative((mod) => mod.ring(data));
+}
+
+export type CallAlertStatus = {
+  notifications: boolean;
+  fullScreen: boolean;
+  backgroundRestricted: boolean;
+  xiaomi: boolean;
+  needsAutostart: boolean;
+  /** Xiaomi switches. Missing when the phone does not report them. */
+  lockScreen?: boolean;
+  popups?: boolean;
+};
+
+export type CallAlertSetting =
+  | "notifications"
+  | "full_screen"
+  | "xiaomi_permissions"
+  | "autostart"
+  | "app";
+
+/** Null where there is nothing to check (iPhone, Expo Go). */
+export async function getCallAlertStatus(): Promise<CallAlertStatus | null> {
+  if (Platform.OS !== "android") return null;
   try {
-    return (await NativeModules.IncomingCallLaunch?.canUseFullScreen?.()) !== false;
+    return (await NativeModules.IncomingCallLaunch?.getAlertStatus?.()) ?? null;
   } catch {
-    return true;
+    return null;
   }
 }
 
-export function openFullScreenCallSettings() {
-  callNative((mod) => mod.openFullScreenSettings());
+export function openCallAlertSetting(setting: CallAlertSetting) {
+  callNative((mod) => mod.openAlertSetting(setting));
 }

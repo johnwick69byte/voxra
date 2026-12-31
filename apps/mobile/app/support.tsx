@@ -4,6 +4,7 @@ import Toast from "react-native-toast-message";
 import { useFocusEffect } from "expo-router";
 import { appAPI } from "../src/services/api";
 import { PrimaryButton } from "../src/components/PrimaryButton";
+import { SupportNumbers } from "../src/components/SupportNumbers";
 import { AppText, ErrorState, Input, KeyboardScreen, ScreenHeader, StatusBadge } from "../src/components/ui";
 import { theme } from "../src/theme/tokens";
 
@@ -61,6 +62,16 @@ export default function SupportScreen() {
     <KeyboardScreen>
       <ScreenHeader title="Help & support" />
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+        <AppText variant="label" style={{ marginBottom: 8 }}>
+          Call customer care
+        </AppText>
+        <View style={styles.numbers}>
+          <SupportNumbers />
+        </View>
+
+        <AppText variant="label" style={{ marginTop: 24, marginBottom: 8 }}>
+          Write to us
+        </AppText>
         <AppText variant="subtitle" style={{ marginBottom: 8 }}>
           Send us a problem or a question. You can also email gambiraojas6@gmail.com.
         </AppText>
@@ -116,6 +127,13 @@ export default function SupportScreen() {
 }
 
 const styles = StyleSheet.create({
+  numbers: {
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    overflow: "hidden",
+  },
   card: {
     backgroundColor: theme.colors.surface,
     borderRadius: theme.radius.lg,

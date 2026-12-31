@@ -559,15 +559,22 @@ async def verify_pending(request: Request, user: dict = Depends(require_user)):
     }
 
 
+def _max_withdrawal(profile: dict | None) -> float:
+    """₹25,000 unless an admin approved a higher limit for this creator."""
+    return float((profile or {}).get("max_withdraw_amount") or 25000)
+
+
 @router.post("/withdraw")
 async def withdraw(body: WithdrawalRequest, user: dict = Depends(require_creator)):
     MIN_WITHDRAW = 250.0
-    MAX_WITHDRAW = 25000.0
     gross = round(float(body.amount or 0), 2)
     if gross < MIN_WITHDRAW:
         raise HTTPException(400, f"Minimum withdrawal ₹{MIN_WITHDRAW:.0f}")
-    if gross > MAX_WITHDRAW:
-        raise HTTPException(400, f"Maximum withdrawal ₹{MAX_WITHDRAW:.0f}")
+    db = get_db()
+    profile = await db.creator_profiles.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    max_withdraw = _max_withdrawal(profile)
+    if gross > max_withdraw:
+        raise HTTPException(400, f"Maximum withdrawal ₹{max_withdraw:.0f}")
 
     upi = (body.upi_id or "").strip()
     if not upi or "@" not in upi:
@@ -580,8 +587,6 @@ async def withdraw(body: WithdrawalRequest, user: dict = Depends(require_creator
             400, "Complete bank details (bank name, account number, IFSC, account holder) are required"
         )
 
-    db = get_db()
-    profile = await db.creator_profiles.find_one({"user_id": user["user_id"]}, {"_id": 0})
     max_requests = int((profile or {}).get("max_withdraw_requests", 2) or 2)
     now = datetime.now(timezone.utc)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -697,7 +702,7 @@ async def withdrawal_profile(user: dict = Depends(require_creator)):
         "earnings_balance": wallet.get("earnings_balance", 0),
         "upi_id": (profile or {}).get("upi_id"),
         "bank_details": (profile or {}).get("bank_details"),
-        "max_withdraw_amount": (profile or {}).get("max_withdraw_amount", 25000),
+        "max_withdraw_amount": _max_withdrawal(profile),
         "max_requests_per_day": int((profile or {}).get("max_withdraw_requests", 2) or 2),
         "requests_today": today_count,
         "min_withdraw_amount": 250,
@@ -719,9 +724,13 @@ async def withdrawal_requests(user: dict = Depends(require_creator)):
 
 @router.post("/withdrawal/request-increase")
 async def request_withdrawal_increase(body: WithdrawalIncreaseRequest, user: dict = Depends(require_creator)):
-    if body.requested_max_amount <= 25000:
-        raise HTTPException(400, "Requested amount must be greater than the current ₹25000 maximum")
     db = get_db()
+    profile = await db.creator_profiles.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    current_max = _max_withdrawal(profile)
+    if body.requested_max_amount <= current_max:
+        raise HTTPException(
+            400, f"Requested amount must be greater than the current ₹{current_max:.0f} maximum"
+        )
     existing = await db.withdrawal_increase_requests.find_one(
         {"user_id": user["user_id"], "status": "PENDING"}, {"_id": 0}
     )

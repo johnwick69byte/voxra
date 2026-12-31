@@ -93,6 +93,8 @@ async def _ensure_indexes(db: AsyncIOMotorDatabase) -> None:
     await db.support_messages.create_index([("created_at", -1)])
     await db.otp_codes.create_index("phone")
     await db.reports.create_index("reported_id")
+    await db.reports.create_index([("created_at", -1)])
+    await db.account_deletion_requests.create_index([("status", 1), ("created_at", -1)])
     await db.verification_requests.create_index([("user_id", 1), ("status", 1)])
     await db.admin_audit.create_index([("created_at", -1)])
     await db.otp_codes.create_index("expires_at", expireAfterSeconds=0)

@@ -30,6 +30,38 @@ _billing_tasks: dict[str, asyncio.Task] = {}
 # The caller's request waits for the ring push, so it needs an upper bound.
 RING_PUSH_TIMEOUT_SECONDS = 10
 
+ACTIVE_STATUSES = ["RINGING", "ACCEPTED", "LIVE"]
+
+
+def _stop_task(tasks: dict[str, asyncio.Task], call_id: str) -> None:
+    """Drop a call's timer, cancelling it unless it is the code running now.
+
+    The ring timer ends an unanswered call and the billing timer ends one that
+    ran out of money. Cancelling the current task there stopped it halfway: the
+    call stayed LIVE, or nobody was told that it had been missed.
+    """
+    task = tasks.pop(call_id, None)
+    if task and task is not asyncio.current_task():
+        task.cancel()
+
+
+def billed_recently(call: dict, now: Optional[datetime] = None) -> bool:
+    """True while a LIVE call is still being billed, by the time on the row."""
+    last = call.get("last_billing_time")
+    if not isinstance(last, datetime):
+        return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return ((now or datetime.now(timezone.utc)) - last).total_seconds() < 150
+
+
+async def _blocked(db, a: str, b: str) -> bool:
+    return bool(
+        await db.blocks.find_one(
+            {"blocker_id": {"$in": [a, b]}, "blocked_id": {"$in": [a, b]}}, {"_id": 1}
+        )
+    )
+
 
 def _decline_token(call_id: str) -> str:
     return f"dec_{call_id}_{uuid.uuid4().hex[:8]}"
@@ -49,30 +81,24 @@ async def settle_minute(call: dict, *, minute: int, rate: float) -> tuple[float,
     model_cut = round(rate * 0.85, 2)
     platform_cut = round(rate - model_cut, 2)
 
-    # Creator earnings — guarded by the per-minute transaction id.
-    credit_tx_id = f"tx_{call_id}_m{minute}"
-    existing = await db.transactions.find_one(
-        {"transaction_id": credit_tx_id}, {"_id": 0, "transaction_id": 1}
+    await wallet_service.credit_earnings_once(
+        user_id=call["receiver_id"],
+        amount=model_cut,
+        tx_type="CALL_CREDIT",
+        description=f"Call earnings (minute {minute})",
+        metadata={"call_id": call_id, "minute": minute, "rate_per_minute": rate},
+        transaction_id=f"tx_{call_id}_m{minute}",
     )
-    if not existing:
-        await wallet_service.credit_earnings(call["receiver_id"], model_cut)
-        await wallet_service.insert_transaction(
-            user_id=call["receiver_id"],
-            tx_type="CALL_CREDIT",
-            amount=model_cut,
-            description=f"Call earnings (minute {minute})",
-            metadata={"call_id": call_id, "minute": minute, "rate_per_minute": rate},
-            transaction_id=credit_tx_id,
-        )
 
-    # Platform commission — idempotent per (call_id, minute).
+    # Minutes settled before commission ids were derived from the call carry a
+    # random id, so look for those by call and minute.
     existing_comm = await db.platform_commissions.find_one(
         {"source_id": call_id, "type": "CALL_COMMISSION", "minute": minute},
         {"_id": 0, "commission_id": 1},
     )
     if not existing_comm and platform_cut > 0:
-        await wallet_service.add_platform_balance(platform_cut)
-        await wallet_service.record_platform_commission(
+        await wallet_service.add_commission_once(
+            commission_id=f"pcom_{call_id}_m{minute}",
             commission_type="CALL_COMMISSION",
             amount=platform_cut,
             source_id=call_id,
@@ -96,6 +122,10 @@ async def initiate_call(*, caller: dict, receiver_id: str, call_type: str) -> di
     receiver = await db.users.find_one({"user_id": receiver_id}, {"_id": 0})
     if not receiver or receiver.get("user_type") != "creator":
         raise HTTPException(400, "Receiver must be a creator")
+    if receiver.get("is_suspended") or receiver.get("deleted"):
+        raise HTTPException(404, "Creator not found")
+    if await _blocked(db, caller["user_id"], receiver_id):
+        raise HTTPException(403, "You can't call this creator")
 
     profile = await db.creator_profiles.find_one({"user_id": receiver_id}, {"_id": 0})
     if not profile:
@@ -132,7 +162,9 @@ async def initiate_call(*, caller: dict, receiver_id: str, call_type: str) -> di
 
     rate_key = "video_rate_per_minute" if call_type == "VIDEO" else "audio_rate_per_minute"
     rate = float(profile.get(rate_key) or (settings.min_video_rate if call_type == "VIDEO" else settings.min_audio_rate))
-    min_balance = (rate / 60.0) * 30  # 30 seconds worth
+    # The first full minute is charged as soon as the call connects. Asking for
+    # less would ring the creator for a call that then ends at once.
+    min_balance = rate
     wallet = await wallet_service.get_wallet(caller["user_id"])
     if wallet.get("balance", 0) < min_balance:
         raise HTTPException(
@@ -368,9 +400,7 @@ async def _clear_ring_lock(receiver_id: str, call_id: str) -> None:
                 await r.delete(ring_lock_key(receiver_id))
     except Exception:
         pass
-    task = _timeout_tasks.pop(call_id, None)
-    if task:
-        task.cancel()
+    _stop_task(_timeout_tasks, call_id)
 
 
 async def accept_call(*, call_id: str, user: dict) -> dict:
@@ -563,23 +593,38 @@ async def prepaid_start(*, call_id: str, user: dict) -> dict:
         raise HTTPException(409, "Call not accepted")
 
     rate = float(call["rate_per_minute"])
-    if call.get("last_billed_minute", 0) < 1:
+    # Claim the first minute before charging it, so two requests at once cannot
+    # charge it twice.
+    claimed = await db.call_records.find_one_and_update(
+        {
+            "call_id": call_id,
+            "status": {"$in": ["ACCEPTED", "LIVE"]},
+            "last_billed_minute": {"$lt": 1},
+        },
+        {"$set": {"last_billed_minute": 1, "last_billing_time": datetime.now(timezone.utc)}},
+        return_document=True,
+    )
+    if claimed:
         updated = await wallet_service.atomic_debit(call["caller_id"], rate)
         if not updated:
             await end_call(call_id=call_id, user=user, reason="ENDED_INSUFFICIENT_BALANCE")
             raise HTTPException(402, "Insufficient balance for first minute")
-        await db.call_records.update_one(
-            {"call_id": call_id},
+        live = await db.call_records.find_one_and_update(
+            {"call_id": call_id, "status": {"$in": ["ACCEPTED", "LIVE"]}},
             {
                 "$set": {
                     "status": "LIVE",
                     "live_at": datetime.now(timezone.utc),
-                    "last_billed_minute": 1,
                     "last_billing_time": datetime.now(timezone.utc),
                 },
                 "$inc": {"total_amount": rate},
             },
+            return_document=True,
         )
+        if not live:
+            # The other side hung up while the minute was being charged.
+            await wallet_service.credit_balance(call["caller_id"], rate)
+            raise HTTPException(409, "Call already ended")
         model_cut, _platform_cut = await settle_minute(call, minute=1, rate=rate)
         wallet = await wallet_service.get_wallet(call["caller_id"])
         creator_wallet = await wallet_service.get_wallet(call["receiver_id"])
@@ -606,11 +651,6 @@ async def prepaid_start(*, call_id: str, user: dict) -> dict:
         warning = _emit_low_balance_warning(call, caller_balance)
         if warning:
             await emit_to_user(call["caller_id"], "call_low_balance_warning", warning)
-    else:
-        await db.call_records.update_one(
-            {"call_id": call_id},
-            {"$set": {"status": "LIVE", "live_at": datetime.now(timezone.utc)}},
-        )
 
     await start_billing_loop(call_id)
     # Per-participant uid again: the caller re-joins here after acceptance.
@@ -715,11 +755,15 @@ async def bill_next_minute(call_id: str) -> bool:
         return False
 
     result = await db.call_records.find_one_and_update(
-        {"call_id": call_id},
+        {"call_id": call_id, "status": "LIVE"},
         {"$inc": {"total_amount": rate}},
         return_document=True,
     )
-    total = result["total_amount"] if result else rate
+    if not result:
+        # The call ended while this minute was being charged, so it is not owed.
+        await wallet_service.credit_balance(call["caller_id"], rate)
+        return False
+    total = result["total_amount"]
     balance = updated.get("balance", 0)
     model_cut, _platform_cut = await settle_minute(call, minute=minute_to_bill, rate=rate)
     creator_wallet = await wallet_service.get_wallet(call["receiver_id"])
@@ -772,7 +816,7 @@ async def end_call(*, call_id: str, user: dict, reason: str = "ENDED") -> dict:
     call = await db.call_records.find_one({"call_id": call_id}, {"_id": 0})
     if not call:
         raise HTTPException(404, "Call not found")
-    if user["user_id"] not in (call["caller_id"], call["receiver_id"]) and user.get("user_type") != "admin":
+    if user["user_id"] not in (call["caller_id"], call["receiver_id"]):
         raise HTTPException(403, "Not a participant")
     if call["status"] in ("ENDED", "ENDED_INSUFFICIENT_BALANCE", "ENDED_DISCONNECT", "REJECTED", "CANCELLED", "MISSED"):
         return {"success": True, "message": "Already ended"}
@@ -781,13 +825,18 @@ async def end_call(*, call_id: str, user: dict, reason: str = "ENDED") -> dict:
 
 async def finalize_call(call_id: str, status: str = "ENDED") -> dict:
     db = get_db()
-    call = await db.call_records.find_one({"call_id": call_id}, {"_id": 0})
+    # Both phones, the sweeper and the billing loop can end a call together.
+    # Only the one that moves it out of an active state settles it.
+    call = await db.call_records.find_one_and_update(
+        {"call_id": call_id, "status": {"$in": ACTIVE_STATUSES}},
+        {"$set": {"status": status, "end_time": datetime.now(timezone.utc)}},
+        return_document=True,
+    )
     if not call:
-        return {"success": False}
+        exists = await db.call_records.find_one({"call_id": call_id}, {"_id": 0, "call_id": 1})
+        return {"success": bool(exists), "message": "Already ended" if exists else "Call not found"}
 
-    task = _billing_tasks.pop(call_id, None)
-    if task:
-        task.cancel()
+    _stop_task(_billing_tasks, call_id)
     await _clear_ring_lock(call["receiver_id"], call_id)
 
     now = datetime.now(timezone.utc)
@@ -881,6 +930,18 @@ async def admin_force_end(call_id: str) -> dict:
     return await finalize_call(call_id, status="ENDED")
 
 
+async def resume_live_calls() -> int:
+    """Restart the billing clock of calls that were live when the server stopped."""
+    db = get_db()
+    live = await db.call_records.find({"status": "LIVE"}, {"_id": 0}).to_list(500)
+    resumed = 0
+    for call in live:
+        if billed_recently(call):
+            await start_billing_loop(call["call_id"])
+            resumed += 1
+    return resumed
+
+
 async def sweep_stuck_calls() -> int:
     """Clear LIVE/ACCEPTED/RINGING calls older than thresholds."""
     db = get_db()
@@ -924,6 +985,8 @@ async def sweep_stuck_calls() -> int:
     ).to_list(50)
     for c in live:
         call_id = c["call_id"]
+        if billed_recently(c, now):
+            continue
         try:
             r = get_redis()
             if r and await r.exists(call_billing_key(call_id)):

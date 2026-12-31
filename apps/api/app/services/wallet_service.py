@@ -53,6 +53,40 @@ def calculate_withdrawal_split(amount: float, referral_eligible: bool = False) -
     }
 
 
+def _commission_doc(
+    *,
+    commission_type: str,
+    amount: float,
+    source_id: str,
+    commission_id: str,
+    user_id: Optional[str] = None,
+    gross_amount: Optional[float] = None,
+    model_earnings: Optional[float] = None,
+    minute: Optional[int] = None,
+    metadata: Optional[dict] = None,
+    gateway_commission: Optional[float] = None,
+    service_commission: Optional[float] = None,
+) -> dict:
+    def money(value: Optional[float]) -> Optional[float]:
+        return round(float(value), 2) if value is not None else None
+
+    return {
+        "commission_id": commission_id,
+        # RECHARGE_COMMISSION | CALL_COMMISSION | GIFT_COMMISSION | CHAT_COMMISSION
+        "type": commission_type,
+        "amount": money(amount),
+        "user_id": user_id,
+        "source_id": source_id,
+        "gross_amount": money(gross_amount),
+        "model_earnings": money(model_earnings),
+        "gateway_commission": money(gateway_commission),
+        "service_commission": money(service_commission),
+        "minute": minute,
+        "metadata": metadata or {},
+        "created_at": datetime.now(timezone.utc),
+    }
+
+
 async def record_platform_commission(
     *,
     commission_type: str,
@@ -82,20 +116,19 @@ async def record_platform_commission(
         )
         if existing:
             return existing
-    doc = {
-        "commission_id": commission_id or f"pcom_{uuid.uuid4().hex[:14]}",
-        "type": commission_type,  # RECHARGE_COMMISSION | CALL_COMMISSION | GIFT_COMMISSION
-        "amount": round(float(amount), 2),
-        "user_id": user_id,
-        "source_id": source_id,
-        "gross_amount": round(float(gross_amount), 2) if gross_amount is not None else None,
-        "model_earnings": round(float(model_earnings), 2) if model_earnings is not None else None,
-        "gateway_commission": round(float(gateway_commission), 2) if gateway_commission is not None else None,
-        "service_commission": round(float(service_commission), 2) if service_commission is not None else None,
-        "minute": minute,
-        "metadata": metadata or {},
-        "created_at": datetime.now(timezone.utc),
-    }
+    doc = _commission_doc(
+        commission_id=commission_id or f"pcom_{uuid.uuid4().hex[:14]}",
+        commission_type=commission_type,
+        amount=amount,
+        source_id=source_id,
+        user_id=user_id,
+        gross_amount=gross_amount,
+        model_earnings=model_earnings,
+        minute=minute,
+        metadata=metadata,
+        gateway_commission=gateway_commission,
+        service_commission=service_commission,
+    )
     try:
         await db.platform_commissions.insert_one(doc)
     except DuplicateKeyError:
@@ -331,6 +364,67 @@ async def insert_transaction(
     }
     await db.transactions.insert_one(tx)
     return tx
+
+
+async def credit_earnings_once(
+    *,
+    user_id: str,
+    amount: float,
+    tx_type: str,
+    description: str,
+    transaction_id: str,
+    metadata: Optional[dict] = None,
+) -> bool:
+    """Credit creator earnings once per ``transaction_id``.
+
+    The ledger row goes in first and its unique id decides the winner, so two
+    requests settling the same minute or message cannot both pay. Returns False
+    when it was already paid.
+    """
+    db = get_db()
+    if await db.transactions.find_one(
+        {"transaction_id": transaction_id}, {"_id": 0, "transaction_id": 1}
+    ):
+        return False
+    try:
+        await insert_transaction(
+            user_id=user_id,
+            tx_type=tx_type,
+            amount=amount,
+            description=description,
+            metadata=metadata,
+            transaction_id=transaction_id,
+        )
+    except DuplicateKeyError:
+        return False
+    try:
+        await credit_earnings(user_id, amount)
+    except Exception:
+        # Nothing was paid; drop the row so a retry can.
+        await db.transactions.delete_one({"transaction_id": transaction_id})
+        raise
+    return True
+
+
+async def add_commission_once(*, commission_id: str, amount: float, **details) -> bool:
+    """Log a commission and add it to the platform wallet once per id."""
+    db = get_db()
+    if await db.platform_commissions.find_one(
+        {"commission_id": commission_id}, {"_id": 0, "commission_id": 1}
+    ):
+        return False
+    try:
+        await db.platform_commissions.insert_one(
+            _commission_doc(commission_id=commission_id, amount=amount, **details)
+        )
+    except DuplicateKeyError:
+        return False
+    try:
+        await add_platform_balance(amount)
+    except Exception:
+        await db.platform_commissions.delete_one({"commission_id": commission_id})
+        raise
+    return True
 
 
 RECHARGE_PACKAGES = [

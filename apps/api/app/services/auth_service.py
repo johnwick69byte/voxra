@@ -216,7 +216,6 @@ async def send_otp(country_code: str, phone: str) -> dict:
     settings = get_settings()
     full = _normalize_phone(country_code, phone)
     db = get_db()
-    await db.otp_codes.delete_many({"phone": full})
 
     if settings.messagecentral_api_key:
         verification_id = await _send_messagecentral_otp(full)
@@ -226,13 +225,16 @@ async def send_otp(country_code: str, phone: str) -> dict:
                 "message": "Could not send OTP SMS. Check MessageCentral credentials and retry.",
                 "dev": False,
             }
+        # Only once the new SMS is out, so a failed resend leaves the code the
+        # person already has usable.
+        await db.otp_codes.delete_many({"phone": full})
         await db.otp_codes.insert_one(
             {
                 "phone": full,
                 "verification_id": verification_id,
                 "provider": "messagecentral",
                 "created_at": datetime.now(timezone.utc),
-                "expires_at": datetime.now(timezone.utc) + timedelta(minutes=10),
+                "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
             }
         )
         return {
@@ -259,7 +261,11 @@ async def verify_otp(
     record = await db.otp_codes.find_one({"phone": full}, sort=[("created_at", -1)])
     # Same rule as the previous app: real SMS is checked, and 7723 is accepted as-is.
     DEFAULT_TEST_OTP = "7723"
-    stored_id = verification_id or (record or {}).get("verification_id")
+    # The id must be the one issued for this phone. Trusting the id from the
+    # request would let a code sent to one phone open another phone's account.
+    stored_id = (record or {}).get("verification_id")
+    if verification_id and str(verification_id) != str(stored_id):
+        stored_id = None
     valid = False
     if otp.strip() == DEFAULT_TEST_OTP:
         logger.info("Default test OTP used for phone: %s", full)

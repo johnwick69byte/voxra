@@ -80,7 +80,19 @@ async def app_config():
 
 @router.post("/agora/token")
 async def agora_token(body: AgoraTokenRequest, user: dict = Depends(require_user)):
-    return {"success": True, **agora_service.build_rtc_token(body.channel_name, uid=body.uid)}
+    """Fresh key for a call the user is in. The app uses it to outlast 60 minutes."""
+    call = await get_db().call_records.find_one(
+        {
+            "channel_name": body.channel_name,
+            "status": {"$in": ["ACCEPTED", "LIVE"]},
+            "$or": [{"caller_id": user["user_id"]}, {"receiver_id": user["user_id"]}],
+        },
+        {"_id": 0, "call_id": 1},
+    )
+    if not call:
+        raise HTTPException(403, "Not in this call")
+    uid = agora_service.uid_for_user(user["user_id"])
+    return {"success": True, **agora_service.build_rtc_token(body.channel_name, uid=uid)}
 
 
 # ── Moderation ───────────────────────────────────────────────────────────────
@@ -188,12 +200,18 @@ async def follow_following(user: dict = Depends(require_user)):
     rows = await db.follows.find({"follower_id": user["user_id"]}, {"_id": 0}).to_list(2000)
     ids = [r["creator_id"] for r in rows]
     users = (
-        await db.users.find({"user_id": {"$in": ids}}, {"_id": 0}).to_list(2000) if ids else []
+        await db.users.find(
+            {"user_id": {"$in": ids}, "deleted": {"$ne": True}},
+            {"_id": 0, "user_id": 1, "name": 1, "username": 1, "picture": 1},
+        ).to_list(2000)
+        if ids
+        else []
     )
     profiles = (
         await db.creator_profiles.find({"user_id": {"$in": ids}}, {"_id": 0}).to_list(2000) if ids else []
     )
     pmap = {p["user_id"]: p for p in profiles}
+    from app.routers.creators import public_profile
     from app.services import presence_service
 
     models = []
@@ -202,7 +220,7 @@ async def follow_following(user: dict = Depends(require_user)):
         if not p:
             continue
         models.append(
-            {**u, "model_profile": p, "status": await presence_service.get_creator_status(u["user_id"], p)}
+            {**u, "model_profile": public_profile(p), "status": await presence_service.get_creator_status(u["user_id"], p)}
         )
     return {"success": True, "models": models, "count": len(models)}
 
@@ -365,7 +383,7 @@ async def privacy():
     return {
         "title": "Privacy Policy",
         "updated": "2026-10-02",
-        "body": "Simple Talk, owned by Gandapodi V Saathvik, is only a technology bridge between a fan and an independent creator. We collect account, device, call, and payment metadata to operate instant audio and video sessions. We do not sell personal data and we do not store call recordings. This policy can change; the latest version applies.",
+        "body": "Simple Talk, owned by Gandapodi V Saathvik, is only a technology bridge between a fan and an independent creator. We collect account, device, call, and payment metadata to operate instant audio and video sessions. We do not sell personal data and we do not store call recordings. Chat messages are stored, and our team may read them to handle safety, support, and disputes. This policy can change; the latest version applies.",
     }
 
 

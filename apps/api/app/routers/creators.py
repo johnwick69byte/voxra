@@ -587,6 +587,7 @@ async def register_push(body: PushTokenRequest, user: dict = Depends(require_use
             "$set": {
                 "device_push_token": body.device_push_token,
                 "platform": body.platform,
+                "ring_receipts": body.ring_receipts,
                 "updated_at": datetime.now(timezone.utc),
             }
         },

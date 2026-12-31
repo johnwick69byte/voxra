@@ -52,7 +52,12 @@ export const creatorsAPI = {
   pricingSetup: (data: Record<string, unknown>) => api.post("/profile/pricing-setup", data),
   toggleDnd: () => api.post("/profile/dnd"),
   pushToken: (device_push_token: string, platform: string) =>
-    api.post("/profile/push-token", { device_push_token, platform }),
+    api.post("/profile/push-token", {
+      device_push_token,
+      platform,
+      // Native code on Android confirms each ring it receives.
+      ring_receipts: platform === "android",
+    }),
   removePushToken: () => api.delete("/profile/push-token", { timeout: 4000 }),
   addImage: (image_base64: string) => api.post("/profile/images", { image_base64 }),
   deleteImage: (image_url: string) => api.delete("/profile/images", { data: { image_url } }),
@@ -113,6 +118,8 @@ export const callsAPI = {
   initiate: (receiver_id: string, call_type: "AUDIO" | "VIDEO") =>
     api.post("/calls/initiate", { receiver_id, call_type }),
   accept: (callId: string) => api.post(`/calls/${callId}/accept`),
+  testRing: () => api.post("/calls/test-ring"),
+  testRingResult: () => api.get("/calls/test-ring"),
   reject: (callId: string, decline_token?: string) =>
     api.post(`/calls/${callId}/reject`, { decline_token }),
   rejectToken: (callId: string, decline_token: string) =>

@@ -21,6 +21,6 @@ class IncomingCallReceiver : BroadcastReceiver() {
         val close = { if (closed.compareAndSet(false, true)) pending.finish() }
         // Android allows a foreground broadcast 10 seconds.
         Handler(Looper.getMainLooper()).postDelayed({ close() }, 9_000)
-        IncomingCallRejector.reject(data) { close() }
+        IncomingCallApi.reject(data) { close() }
     }
 }

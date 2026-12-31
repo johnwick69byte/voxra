@@ -17,7 +17,13 @@ from fastapi import HTTPException
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.services import call_service, presence_service, push_service, wallet_service  # noqa: E402
+from app.services import (  # noqa: E402
+    call_service,
+    presence_service,
+    push_service,
+    ring_service,
+    wallet_service,
+)
 
 FAN = {"user_id": "fan", "name": "Asha", "user_type": "user"}
 CREATOR = {"user_id": "creator", "name": "Mira", "user_type": "creator"}
@@ -107,6 +113,9 @@ def world(monkeypatch):
 
     monkeypatch.setattr(call_service, "get_db", lambda: db)
     monkeypatch.setattr(presence_service, "get_db", lambda: db)
+    monkeypatch.setattr(ring_service, "get_db", lambda: db)
+    monkeypatch.setattr(ring_service, "FALLBACK_AFTER_SECONDS", 0)
+    monkeypatch.setattr(ring_service, "TEST_DELAY_SECONDS", 0)
     monkeypatch.setattr(call_service, "get_redis", lambda: None)
     monkeypatch.setattr(presence_service, "get_redis", lambda: None)
     monkeypatch.setattr(call_service, "emit_to_user", emit)
@@ -282,3 +291,85 @@ def test_a_phone_rings_only_for_the_account_signed_in_on_it(world, monkeypatch):
 
     asyncio.run(creators.unregister_push(user=FAN))
     assert world.db.push_tokens.docs == []
+
+
+# ── When the phone does not confirm the ring ─────────────────────────────────
+
+async def ring_then(world, before_fallback=None):
+    """Ring, do something, then let the scheduled fallback run."""
+    call = await ring()
+    if before_fallback:
+        await before_fallback(call["call_id"], world.db.call_records.docs[0]["decline_token"])
+    await asyncio.gather(*ring_service._tasks)
+    return world.pushes[1:]
+
+
+def confirming_app(world):
+    world.db.push_tokens.docs[0]["ring_receipts"] = True
+
+
+def test_unconfirmed_ring_is_followed_by_an_ordinary_notification(world):
+    confirming_app(world)
+    (backup,) = run(lambda: ring_then(world))
+    assert backup["data_only"] is False
+    assert backup["title"] == "Asha"
+    first = world.pushes[0]["data"]
+    assert {**backup["data"], "ring_seconds": 0} == {**first, "ring_seconds": 0}
+
+
+def test_confirmed_ring_has_no_backup(world):
+    confirming_app(world)
+
+    async def confirm(call_id, token):
+        await ring_service.record_receipt(call_id, {"decline_token": token})
+
+    assert run(lambda: ring_then(world, confirm)) == []
+
+
+def test_ended_ring_has_no_backup(world):
+    confirming_app(world)
+
+    async def cancel(call_id, token):
+        await call_service.cancel_call(call_id=call_id, user=FAN)
+
+    later = run(lambda: ring_then(world, cancel))
+    assert [p["data"]["type"] for p in later] == ["call_cancel"]
+
+
+def test_older_app_that_never_confirms_has_no_backup(world):
+    assert run(lambda: ring_then(world)) == []
+
+
+@pytest.mark.parametrize("token", ["wrong", "", None])
+def test_receipt_needs_the_calls_own_token(world, token):
+    async def forge(call_id, _):
+        await ring_service.record_receipt(call_id, {"decline_token": token})
+
+    with pytest.raises(HTTPException) as error:
+        run(lambda: ring_then(world, forge))
+    assert error.value.status_code == 403
+
+
+def test_test_ring_reports_how_far_it_got(world):
+    from mongomock_motor import AsyncMongoMockClient
+
+    world.db.push_tokens = AsyncMongoMockClient().db.push_tokens
+
+    async def scenario():
+        with pytest.raises(HTTPException):
+            await ring_service.start_test(CREATOR)
+        await world.db.push_tokens.insert_one({"user_id": "creator", "device_push_token": "tok"})
+        await ring_service.start_test(CREATOR)
+        await asyncio.gather(*ring_service._tasks)
+        steps = [await ring_service.test_result("creator")]
+        data = world.pushes[0]["data"]
+        for screen in (False, True):
+            await ring_service.record_receipt(
+                data["call_id"], {"decline_token": data["decline_token"], "screen": screen}
+            )
+            steps.append(await ring_service.test_result("creator"))
+        return [(s["sent"], s["received"], s["screen"]) for s in steps]
+
+    assert run(scenario) == [(True, False, False), (True, True, False), (True, True, True)]
+    assert world.pushes[0]["data"]["test"] == "1"
+    assert world.db.call_records.docs == []

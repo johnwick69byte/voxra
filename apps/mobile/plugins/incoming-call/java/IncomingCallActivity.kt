@@ -19,6 +19,7 @@ import androidx.appcompat.app.AppCompatActivity
 class IncomingCallActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var callId: String? = null
+    private var ringing: Map<String, String>? = null
     private val timeout = Runnable { IncomingCallNotifier.dismiss(this, callId) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,6 +28,13 @@ class IncomingCallActivity : AppCompatActivity() {
         setContentView(R.layout.activity_incoming_call)
         showing = this
         bind(intent)
+    }
+
+    /** Reaching this point is the only proof that the screen really opened. */
+    override fun onResume() {
+        super.onResume()
+        ringing?.let { IncomingCallApi.confirm(it, true) }
+        ringing = null
     }
 
     @Deprecated("Accept and Decline are the only ways to leave the ring")
@@ -55,6 +63,7 @@ class IncomingCallActivity : AppCompatActivity() {
             finishAndRemoveTask()
             return
         }
+        if (callId != id) ringing = data
         callId = id
         if (intent?.action == IncomingCallNotifier.ACTION_ACCEPT) {
             accept(data)
@@ -78,8 +87,10 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun accept(data: Map<String, String>) {
-        IncomingCallLaunchStore.set(data, "accept")
-        IncomingCallAppState.onAccepted()
+        if (!IncomingCallNotifier.isTest(data)) {
+            IncomingCallLaunchStore.set(data, "accept")
+            IncomingCallAppState.onAccepted()
+        }
         startActivity(
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or

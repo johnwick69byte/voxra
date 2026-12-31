@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.database_redis import get_redis, ring_lock_key, call_timeout_key, call_billing_key
 from app.core.socket import emit_to_user, emit_call
-from app.services import agora_service, presence_service, push_service, wallet_service
+from app.services import agora_service, presence_service, push_service, ring_service, wallet_service
 
 logger = logging.getLogger(__name__)
 
@@ -276,24 +276,12 @@ async def initiate_call(*, caller: dict, receiver_id: str, call_type: str) -> di
         receiver_id,
         title=f"Incoming {call_type.lower()} call",
         body=f"{caller.get('name') or 'Someone'} is calling you",
-        data={
-            "type": "incoming_call",
-            "call_id": call_id,
-            "caller_id": caller["user_id"],
-            "caller_name": caller.get("name") or "Someone",
-            "caller_picture": caller_picture,
-            "caller_user_type": caller_type,
-            "call_type": call_type,
-            "channel_name": channel_name,
-            "decline_token": decline_token,
-            "route": "incoming-call",
-            "api_base": settings.backend_url.rstrip("/") + "/api",
-            "ring_seconds": remaining,
-        },
+        data=ring_service.ring_data(call, remaining),
         ttl_seconds=remaining,
     )
     if not sent:
         logger.warning("ring push not delivered for call %s (receiver %s)", call_id, receiver_id)
+    ring_service.schedule_fallback(call_id)
 
     return {
         "success": True,

@@ -1,4 +1,4 @@
-import { View, StyleSheet, Pressable, ScrollView, Alert } from "react-native";
+import { View, StyleSheet, Pressable, ScrollView, Alert, Platform } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -171,6 +171,9 @@ export default function ProfileScreen() {
           <AppText variant="label" style={styles.sectionLabel}>Creator</AppText>
           <View style={styles.section}>
             <MenuRow icon="create" label="Edit profile" sub="Photos, bio, category & rates" onPress={() => router.push("/edit-profile")} />
+            {Platform.OS === "android" ? (
+              <MenuRow icon="call" label="Call alerts" sub="Ring when locked or closed, test call" onPress={() => router.push("/call-alerts")} />
+            ) : null}
             <MenuRow icon="pricetag" label="Call rates" sub="Audio & video per minute" onPress={() => router.push({ pathname: "/pricing-setup", params: { edit: "1" } })} />
             <MenuRow icon="stats-chart" label="Earnings" sub="Breakdown & commission" onPress={() => router.push("/earnings")} last />
           </View>

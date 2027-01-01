@@ -1,4 +1,7 @@
-"""Recharge payments via PayQ with crash-safe, idempotent wallet credit.
+"""Recharge payments with crash-safe, idempotent wallet credit.
+
+PayQ is the default gateway. Razorpay runs next to it (see razorpay_service)
+and shares everything after "was this order paid?".
 
 Economics: the platform keeps ``recharge_commission_rate`` (default 6%) of
 every recharge. The user is credited the remainder (94%). Every credited
@@ -12,6 +15,8 @@ never trusted for status or amount on their own.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -23,7 +28,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.database_redis import get_redis, idempotency_key
 from app.core.socket import emit_to_user
-from app.services import payq_service, wallet_service
+from app.services import payq_service, razorpay_service, wallet_service
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +38,9 @@ _CENT = Decimal("0.01")
 # A later authoritative success (webhook/return) is still re-validated and can
 # settle, so no genuinely paid order is discarded just because polling stopped.
 _PENDING_EXPIRY_SECONDS = 2 * 60 * 60
+# A Razorpay checkout page must be used well before its order stops being polled.
+_CHECKOUT_LINK_SECONDS = 30 * 60
+_GATEWAYS = ("payq", "razorpay")
 
 
 def _decimal_amount(value: Any) -> Decimal:
@@ -84,21 +92,128 @@ def split_recharge(amount: float) -> dict:
     }
 
 
+def _gross_amount(amount: float, package_id: Optional[str]) -> float:
+    if not package_id:
+        return normalize_recharge_amount(amount)
+    pkg = next((p for p in wallet_service.RECHARGE_PACKAGES if p["id"] == package_id), None)
+    if not pkg:
+        raise ValueError("Invalid recharge package")
+    return normalize_recharge_amount(pkg["amount"])
+
+
+def razorpay_link_signature(order_id: str) -> str:
+    """Proves that a checkout link for this order came from us."""
+    return hmac.new(
+        get_settings().jwt_secret.encode(), f"razorpay-checkout:{order_id}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+async def _initiate_razorpay(*, user: dict, amount: float, package_id: Optional[str]) -> dict:
+    """Store the recharge and point the app at our own Razorpay checkout page.
+
+    The page creates the Razorpay order, so apps already installed need no
+    update: they open ``payment_url`` exactly as they do for PayQ.
+    """
+    gross = _gross_amount(amount, package_id)
+    now = datetime.now(timezone.utc)
+    order_id = f"ord_{int(now.timestamp())}_{uuid.uuid4().hex[:10]}"
+    tx_id = f"tx_recharge_{order_id}"
+    await get_db().transactions.insert_one(
+        {
+            "transaction_id": tx_id,
+            "user_id": user["user_id"],
+            "type": "RECHARGE_PENDING",
+            "amount": gross,
+            "description": f"Recharge ₹{gross:.2f}",
+            "metadata": {
+                "order_id": order_id,
+                "base_amount": gross,
+                "package_id": package_id,
+                "status": "PENDING",
+                "gateway": "razorpay",
+                "gateway_environment": razorpay_service.mode(),
+                "initiated_at": now,
+            },
+            "created_at": now,
+        }
+    )
+    splits = split_recharge(gross)
+    return {
+        "success": True,
+        "order_id": order_id,
+        "transaction_id": tx_id,
+        "payment_url": (
+            f"{get_settings().backend_url.rstrip('/')}/api/wallet/recharge/razorpay/checkout"
+            f"?order_id={order_id}&sig={razorpay_link_signature(order_id)}"
+        ),
+        "amount": gross,
+        "credit_amount": splits["credit_amount"],
+        "commission": splits["total_commission"],
+    }
+
+
+async def find_razorpay_order(order_id: str) -> Optional[dict]:
+    return await get_db().transactions.find_one(
+        {"metadata.order_id": order_id, "metadata.gateway": "razorpay"}, {"_id": 0}
+    )
+
+
+async def create_razorpay_order(order: dict) -> dict:
+    """Create the Razorpay order for a stored recharge, once."""
+    metadata = order["metadata"]
+    if metadata.get("status") != "PENDING":
+        raise ValueError("This payment is already finished. Start a new one from the app.")
+    if _order_age_seconds(order) > _CHECKOUT_LINK_SECONDS:
+        raise ValueError("This payment page has expired. Start a new one from the app.")
+    razorpay_order_id = metadata.get("razorpay_order_id")
+    if not razorpay_order_id:
+        created = await razorpay_service.create_order(
+            order_id=metadata["order_id"], amount=order["amount"]
+        )
+        db = get_db()
+        # Two taps can race. The first stored id wins, and both open that one.
+        await db.transactions.update_one(
+            {"transaction_id": order["transaction_id"], "metadata.razorpay_order_id": None},
+            {"$set": {"metadata.razorpay_order_id": created["id"]}},
+        )
+        stored = await db.transactions.find_one({"transaction_id": order["transaction_id"]})
+        razorpay_order_id = stored["metadata"]["razorpay_order_id"]
+    return {
+        "order_id": razorpay_order_id,
+        "amount": razorpay_service.to_paise(order["amount"]),
+        "currency": "INR",
+    }
+
+
+async def verify_razorpay_payment(order: dict, *, payment_id: str, signature: str) -> Optional[dict]:
+    """Check the checkout signature, then settle. None means a bad signature."""
+    metadata = order["metadata"]
+    # Sign our stored Razorpay order id, never the one the browser sent.
+    razorpay_order_id = metadata.get("razorpay_order_id")
+    if not razorpay_order_id or not razorpay_service.verify_payment_signature(
+        razorpay_order_id, payment_id, signature
+    ):
+        logger.warning("Razorpay signature mismatch for %s", metadata["order_id"])
+        return None
+    result = await verify_with_gateway(metadata["order_id"])
+    if result.get("status") == "FAILED":
+        # The signature proves a payment exists; Razorpay has not listed it yet.
+        return {"success": False, "status": "PENDING", "message": "Payment is being confirmed"}
+    return result
+
+
 async def initiate_recharge(*, user: dict, amount: float, package_id: Optional[str] = None) -> dict:
-    """Create a live PayQ payment page for a recharge order."""
+    """Create a payment page for a recharge order."""
+    if razorpay_service.enabled_for(user):
+        return await _initiate_razorpay(user=user, amount=amount, package_id=package_id)
+
     settings = get_settings()
     if not payq_service.configured():
         raise ValueError(
             "Recharge is temporarily unavailable because the payment gateway is not configured."
         )
 
-    if package_id:
-        pkg = next((p for p in wallet_service.RECHARGE_PACKAGES if p["id"] == package_id), None)
-        if not pkg:
-            raise ValueError("Invalid recharge package")
-        gross = normalize_recharge_amount(pkg["amount"])
-    else:
-        gross = normalize_recharge_amount(amount)
+    gross = _gross_amount(amount, package_id)
 
     try:
         customer_mobile = payq_service.normalize_mobile(user.get("phone"))
@@ -405,7 +520,7 @@ async def process_order_success(
         metadata={
             "order_id": order_id,
             "transaction_id": claimed["transaction_id"],
-            "gateway": "payq",
+            "gateway": (claimed.get("metadata") or {}).get("gateway"),
             "gateway_order_id": gateway_order_id,
             "gateway_transaction_id": gateway_utr,
             "utr": gateway_utr,
@@ -481,19 +596,29 @@ def _order_age_seconds(order: dict) -> float:
     return (datetime.now(timezone.utc) - created_at).total_seconds()
 
 
+_TEST_PAID = {
+    "success": True,
+    "status": "SUCCESS",
+    "test": True,
+    "credited": 0,
+    "message": "Test payment verified. No real money was added.",
+}
+
+
 async def verify_with_gateway(
     order_id: str,
     *,
     gateway_transaction_id: Optional[str] = None,
 ) -> dict:
-    """Check the authoritative PayQ status and settle the order if paid."""
+    """Ask the order's own gateway for its status and settle it if paid."""
     db = get_db()
     order = await db.transactions.find_one({"metadata.order_id": order_id}, {"_id": 0})
     if not order:
         return {"success": False, "status": "NOT_FOUND", "message": "Order not found"}
     metadata = order.get("metadata") or {}
-    if metadata.get("gateway") != "payq":
-        # Never poll a legacy Cashfree/KwikUPI order through PayQ. Those require
+    gateway = metadata.get("gateway")
+    if gateway not in _GATEWAYS:
+        # Never poll a legacy Cashfree/KwikUPI order through these. Those require
         # manual reconciliation with the gateway that created them.
         return {
             "success": False,
@@ -517,10 +642,24 @@ async def verify_with_gateway(
             "message": metadata.get("review_reason") or "Payment needs review",
         }
 
+    if metadata.get("status") == "TEST_PAID":
+        return dict(_TEST_PAID)
+    is_test = gateway == "razorpay" and metadata.get("gateway_environment") == "test"
+    if is_test and razorpay_service.mode() == "live":
+        # Left over from testing; the live keys cannot see it.
+        await db.transactions.update_one(
+            {"metadata.order_id": order_id, "metadata.status": {"$in": ["PENDING", "PROCESSING"]}},
+            {"$set": {"metadata.status": "FAILED", "metadata.failure_reason": "TEST_KEYS_RETIRED"}},
+        )
+        return {"success": True, "status": "FAILED", "message": "Test order expired"}
+
     try:
-        payment = await payq_service.get_order_status(order_id)
+        if gateway == "razorpay":
+            payment = await razorpay_service.get_order_status(order)
+        else:
+            payment = await payq_service.get_order_status(order_id)
     except Exception as exc:
-        logger.warning("PayQ status check failed for %s: %s", order_id, exc)
+        logger.warning("%s status check failed for %s: %s", gateway, order_id, exc)
         await db.transactions.update_one(
             {"metadata.order_id": order_id},
             {
@@ -559,6 +698,14 @@ async def verify_with_gateway(
     await db.transactions.update_one({"metadata.order_id": order_id}, {"$set": observed})
 
     classification = payq_service.classify(payment)
+    if classification == "SUCCESS" and is_test and not get_settings().razorpay_credit_test_payments:
+        # Fake money must not reach a real wallet, where it could be spent on
+        # creators who then withdraw real money.
+        await db.transactions.update_one(
+            {"metadata.order_id": order_id, "type": "RECHARGE_PENDING"},
+            {"$set": {"metadata.status": "TEST_PAID", "metadata.verified_at": now}},
+        )
+        return dict(_TEST_PAID)
     if classification == "SUCCESS":
         return await process_order_success(
             order_id,
@@ -625,6 +772,10 @@ async def verify_with_gateway(
                 }
             },
         )
+        if gateway == "razorpay" and not payment.get("in_progress"):
+            # Closed or declined: tell the user so. The stored order stays
+            # PENDING, so a late payment on it is still found and credited.
+            return {"success": True, "status": "FAILED", "message": "No payment was made"}
         return {
             "success": True,
             "status": "PENDING",
@@ -637,6 +788,22 @@ async def verify_with_gateway(
         "status": "REVIEW",
         "message": "Unexpected payment status",
     }
+
+
+async def handle_razorpay_webhook(payload: Dict[str, Any]) -> dict:
+    """A signed Razorpay event only tells us which order to check again."""
+    entities = payload.get("payload") or {}
+    payment = (entities.get("payment") or {}).get("entity") or {}
+    order = (entities.get("order") or {}).get("entity") or {}
+    razorpay_order_id = payment.get("order_id") or order.get("id")
+    if not razorpay_order_id:
+        return {"status": "IGNORED"}
+    tx = await get_db().transactions.find_one(
+        {"metadata.razorpay_order_id": str(razorpay_order_id)}, {"_id": 0, "metadata.order_id": 1}
+    )
+    if not tx:
+        return {"status": "IGNORED"}
+    return await verify_with_gateway(tx["metadata"]["order_id"])
 
 
 async def handle_webhook_payload(payload: Dict[str, Any]) -> dict:
@@ -676,7 +843,7 @@ async def reconcile_pending_orders(max_age_minutes: int = 10) -> int:
             {
                 "type": "RECHARGE_PENDING",
                 "metadata.status": {"$in": ["PENDING", "PROCESSING"]},
-                "metadata.gateway": "payq",
+                "metadata.gateway": {"$in": list(_GATEWAYS)},
                 "metadata.dev_mode": {"$ne": True},
                 "created_at": {"$lt": cutoff},
             },

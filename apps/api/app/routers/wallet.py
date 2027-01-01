@@ -4,11 +4,12 @@ from fastapi.responses import HTMLResponse
 from app.core.rate_limit import check_rate_limit
 from app.core.security import require_user, require_creator
 from app.models.schemas import RechargeInitiateRequest, WithdrawalRequest, WithdrawalIncreaseRequest
-from app.services import model_referral_service, payment_service, payq_service, wallet_service
+from app.services import model_referral_service, payment_service, payq_service, razorpay_service, wallet_service
 from app.core.database import get_db
 from app.core.config import get_settings
 from datetime import datetime, timedelta, timezone
 from html import escape
+import hmac
 import json
 import logging
 import uuid
@@ -33,7 +34,7 @@ async def packages(user: dict = Depends(require_user)):
 async def recharge_page(token: str = ""):
     """
     Backend-rendered recharge page opened by the app in a browser/webview.
-    Shows packs plus a custom amount and starts a live PayQ payment.
+    Shows packs plus a custom amount and starts a live payment.
     """
     from app.core.security import decode_token
 
@@ -49,7 +50,7 @@ async def recharge_page(token: str = ""):
 
     db = get_db()
     user = await db.users.find_one(
-        {"user_id": user_id}, {"_id": 0, "name": 1, "deleted": 1, "is_suspended": 1}
+        {"user_id": user_id}, {"_id": 0, "name": 1, "phone": 1, "deleted": 1, "is_suspended": 1}
     )
     if not user or user.get("deleted"):
         return HTMLResponse("<h1>User not found</h1>", status_code=404)
@@ -71,6 +72,7 @@ async def recharge_page(token: str = ""):
             balance=balance,
             packs=packs,
             name=user.get("name") or "there",
+            gateway="Razorpay" if razorpay_service.enabled_for(user) else "PayQ",
         ),
         headers={
             "Cache-Control": "no-store, no-cache, must-revalidate",
@@ -84,7 +86,7 @@ async def recharge_page(token: str = ""):
 
 @router.post("/recharge/session")
 async def recharge_session(request: Request):
-    """Browser-side handoff: JWT in body, start a live PayQ order, return its URL."""
+    """Browser-side handoff: JWT in body, start a payment, return its URL."""
     from app.core.security import decode_token
 
     try:
@@ -222,7 +224,9 @@ def _return_html(title: str, order_id: str, scheme: str, message: str = "") -> s
     </body></html>"""
 
 
-def _recharge_page_html(*, token: str, balance: float, packs: str, name: str) -> str:
+def _recharge_page_html(
+    *, token: str, balance: float, packs: str, name: str, gateway: str = "PayQ"
+) -> str:
     settings = get_settings()
     min_amount = float(settings.min_recharge_amount)
     max_amount = float(settings.max_recharge_amount)
@@ -294,14 +298,14 @@ def _recharge_page_html(*, token: str, balance: float, packs: str, name: str) ->
         <input id="custom" class="custom-input" type="number" inputmode="decimal" step="0.01"
           placeholder="Minimum ₹{min_amount:.0f}" min="{min_amount:.2f}" max="{max_amount:.2f}">
       </div>
-      <div class="hint">UPI payment via PayQ. A {commission_pct:.0f}% fee is deducted, so {credit_pct:.0f}% of the amount you pay is added to your wallet.</div>
+      <div class="hint">UPI payment via {gateway}. A {commission_pct:.0f}% fee is deducted, so {credit_pct:.0f}% of the amount you pay is added to your wallet.</div>
       <div class="summary" id="summary">Select an amount to see how much will be added.</div>
     </div>
     <div class="err" id="err"></div>
   </div>
   <div class="footer">
     <button class="pay" id="pay" disabled>Select an amount</button>
-    <div class="secure">Secure live payment · PayQ</div>
+    <div class="secure">Secure live payment · {gateway}</div>
   </div>
   <div id="loader"><div class="spinner"></div><p style="color:var(--muted);margin-top:14px">Starting secure checkout…</p></div>
 
@@ -397,6 +401,229 @@ def _recharge_page_html(*, token: str, balance: float, packs: str, name: str) ->
 </body></html>"""
 
 
+def _razorpay_page_html(*, order: dict, user: dict, sig: str) -> str:
+    """Our own page around Razorpay's checkout window."""
+    order_id = order["metadata"]["order_id"]
+    config = {
+        "orderId": order_id,
+        "sig": sig,
+        "key": razorpay_service.key_id(),
+        "prefill": {
+            "name": user.get("name") or "",
+            "email": user.get("email") or "",
+            "contact": user.get("phone") or "",
+        },
+        "returnUrl": f"/api/wallet/recharge/return?order_id={order_id}",
+    }
+    # "<" is escaped so that a name can never close the script tag.
+    config_json = json.dumps(config).replace("<", "\\u003c")
+    amount = f"₹{float(order['amount']):,.2f}"
+    deep_link = escape(f"{get_settings().deep_link_scheme or 'simpletalk'}://wallet", quote=True)
+    test_note = (
+        '<p class="test">Test mode. No real money is taken.</p>'
+        if razorpay_service.mode() == "test"
+        else ""
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pay {amount} — Simple Talk</title>
+<style>
+  body {{ font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:#070d0c; color:#f3efe8;
+    display:flex; min-height:100vh; margin:0; align-items:center; justify-content:center; text-align:center; }}
+  .card {{ width:100%; max-width:360px; padding:40px 24px; box-sizing:border-box; }}
+  h1 {{ font-size:34px; margin:0 0 6px; }}
+  p {{ color:#8a9a94; margin:0 0 24px; font-size:14px; line-height:1.5; }}
+  .test {{ color:#e8a87c; }}
+  .err {{ color:#f87171; min-height:21px; margin:18px 0 0; }}
+  button {{ width:100%; background:#0f766e; color:#fff; border:0; border-radius:14px; padding:16px; font-size:17px; font-weight:700; }}
+  button:disabled {{ opacity:.5; }}
+  a {{ display:inline-block; margin-top:18px; padding:10px; color:#2dd4bf; text-decoration:none; font-size:15px; }}
+</style></head>
+<body><div class="card">
+  <h1>{amount}</h1>
+  <p>Simple Talk wallet recharge</p>
+  {test_note}
+  <button id="pay">Pay now</button>
+  <p class="err" id="msg" role="status"></p>
+  <a href="{deep_link}">Cancel and return to the app</a>
+</div>
+<script src="{razorpay_service.CHECKOUT_SCRIPT}"></script>
+<script>
+  var CONFIG = {config_json};
+  var pay = document.getElementById('pay');
+  var msg = document.getElementById('msg');
+
+  function ready(text) {{
+    pay.disabled = false;
+    pay.textContent = 'Pay now';
+    msg.textContent = text || '';
+  }}
+
+  async function post(path, body) {{
+    body.order_id = CONFIG.orderId;
+    var res = await fetch('/api/wallet/recharge/razorpay/' + path, {{
+      method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify(body)
+    }});
+    var data = await res.json().catch(function () {{ return {{}}; }});
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Something went wrong. Please try again.');
+    return data;
+  }}
+
+  async function verify(response) {{
+    pay.disabled = true;
+    pay.textContent = 'Confirming…';
+    msg.textContent = '';
+    try {{
+      await post('verify-payment', {{
+        razorpay_payment_id: response.razorpay_payment_id,
+        razorpay_order_id: response.razorpay_order_id,
+        razorpay_signature: response.razorpay_signature
+      }});
+      window.location.replace(CONFIG.returnUrl);
+    }} catch (e) {{
+      // Money may have moved, so do not offer a second payment here.
+      pay.textContent = 'Payment not confirmed';
+      msg.textContent = e.message + ' If money left your account, return to the app and check your wallet.';
+    }}
+  }}
+
+  async function start() {{
+    pay.disabled = true;
+    pay.textContent = 'Opening…';
+    msg.textContent = '';
+    try {{
+      if (!window.Razorpay) throw new Error('Could not load Razorpay. Check your internet and reload this page.');
+      var order = await post('create-order', {{ sig: CONFIG.sig }});
+      var failure = '';
+      var checkout = new Razorpay({{
+        key: CONFIG.key,
+        order_id: order.order_id,
+        amount: order.amount,
+        currency: order.currency,
+        name: 'Simple Talk',
+        description: 'Wallet recharge',
+        prefill: CONFIG.prefill,
+        theme: {{ color: '#0f766e' }},
+        handler: verify,
+        modal: {{ ondismiss: function () {{ ready(failure || 'Payment cancelled. No money was added.'); }} }}
+      }});
+      checkout.on('payment.failed', function (r) {{
+        failure = (r && r.error && r.error.description) || 'Payment failed. Please try again.';
+        msg.textContent = failure;
+      }});
+      checkout.open();
+    }} catch (e) {{
+      ready(e.message);
+    }}
+  }}
+
+  pay.addEventListener('click', start);
+  start();
+</script>
+</body></html>"""
+
+
+async def _json_strings(request: Request, *fields: str) -> list[str]:
+    """Read these fields from the JSON body; each must be non-empty text."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "Invalid request body")
+    values = [body.get(f) if isinstance(body, dict) else None for f in fields]
+    if not all(isinstance(v, str) and v for v in values):
+        raise HTTPException(400, "Missing fields")
+    return values
+
+
+async def _razorpay_order_from_link(order_id: str, sig: str) -> tuple[dict, dict]:
+    expected = payment_service.razorpay_link_signature(order_id)
+    if not hmac.compare_digest(expected.encode(), sig.encode()):
+        raise HTTPException(403, "This payment link is not valid")
+    order = await payment_service.find_razorpay_order(order_id)
+    if not order:
+        raise HTTPException(404, "Order not found")
+    user = await get_db().users.find_one({"user_id": order["user_id"]}, {"_id": 0})
+    if not user or user.get("deleted") or user.get("is_suspended"):
+        raise HTTPException(403, "Account unavailable")
+    return order, user
+
+
+@router.get("/recharge/razorpay/checkout")
+async def razorpay_checkout(order_id: str = "", sig: str = ""):
+    order, user = await _razorpay_order_from_link(order_id, sig)
+    return HTMLResponse(
+        _razorpay_page_html(order=order, user=user, sig=sig),
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            # Razorpay checks which website opened it, so send the origin only.
+            "Referrer-Policy": "strict-origin",
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "frame-ancestors 'none'",
+        },
+    )
+
+
+@router.post("/recharge/razorpay/create-order")
+async def razorpay_create_order(request: Request):
+    """Create the Razorpay order. The amount comes from our stored recharge."""
+    order_id, sig = await _json_strings(request, "order_id", "sig")
+    order, _ = await _razorpay_order_from_link(order_id, sig)
+    if not await check_rate_limit(f"razorpay:create:{order_id}", limit=10, window_seconds=60):
+        raise HTTPException(429, "Too many attempts. Try again in a minute.")
+    try:
+        return await payment_service.create_razorpay_order(order)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except razorpay_service.RazorpayAuthError as exc:
+        logger.critical("Razorpay rejected RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET")
+        raise HTTPException(401, "Payments are not available right now.") from exc
+    except razorpay_service.RazorpayError as exc:
+        logger.exception("Razorpay order creation failed for %s", order_id)
+        raise HTTPException(500, "Could not start payment. Please try again.") from exc
+
+
+@router.post("/recharge/razorpay/verify-payment")
+async def razorpay_verify_payment(request: Request):
+    """Check the signature Razorpay gave the browser, then settle the order."""
+    order_id, payment_id, _, signature = await _json_strings(
+        request, "order_id", "razorpay_payment_id", "razorpay_order_id", "razorpay_signature"
+    )
+    if not await check_rate_limit(f"razorpay:verify:{order_id}", limit=10, window_seconds=60):
+        raise HTTPException(429, "Too many attempts. Try again in a minute.")
+    order = await payment_service.find_razorpay_order(order_id)
+    if not order:
+        raise HTTPException(404, "Order not found")
+    result = await payment_service.verify_razorpay_payment(
+        order, payment_id=payment_id, signature=signature
+    )
+    if result is None:
+        raise HTTPException(400, "Payment could not be verified.")
+    return {"success": True, "status": result.get("status")}
+
+
+@router.post("/recharge/razorpay/webhook")
+async def razorpay_webhook(request: Request):
+    """Razorpay webhook: verify the body signature, then re-check the order."""
+    if not razorpay_service.webhook_configured():
+        logger.critical("Razorpay webhook received but RAZORPAY_WEBHOOK_SECRET is not configured")
+        raise HTTPException(503, "Payment webhook is not configured")
+    raw = await request.body()
+    if not razorpay_service.verify_webhook_signature(
+        raw, request.headers.get("x-razorpay-signature", "")
+    ):
+        raise HTTPException(401, "Invalid webhook signature")
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, "Invalid request body")
+    result = await payment_service.handle_razorpay_webhook(payload)
+    if result.get("retryable"):
+        raise HTTPException(502, "Gateway status unavailable")
+    return {"received": True, "status": result.get("status")}
+
+
 @router.get("/recharge/return")
 async def recharge_return(order_id: str = ""):
     title = "Payment processing"
@@ -411,10 +638,13 @@ async def recharge_return(order_id: str = ""):
         if status == "SUCCESS":
             title = "Payment successful"
             credited = result.get("credited")
-            if result.get("already"):
-                message = "This recharge was already added to your wallet."
+            if result.get("test"):
+                title = "Test payment successful"
+                message = "Razorpay is working. No money was added, because this was a test payment."
             elif credited is not None:
                 message = f"₹{float(credited):,.2f} was added to your wallet."
+            elif result.get("already"):
+                message = "This recharge was already added to your wallet."
         elif status == "FAILED":
             title = "Payment failed"
             message = "No money was added. You can try again from the app."
@@ -513,7 +743,7 @@ async def verify_pending(request: Request, user: dict = Depends(require_user)):
                 "user_id": user["user_id"],
                 "type": "RECHARGE_PENDING",
                 "metadata.status": {"$in": ["PENDING", "PROCESSING"]},
-                "metadata.gateway": "payq",
+                "metadata.gateway": {"$in": ["payq", "razorpay"]},
             },
             {"_id": 0, "metadata.order_id": 1},
         )
@@ -545,7 +775,7 @@ async def verify_pending(request: Request, user: dict = Depends(require_user)):
             "user_id": user["user_id"],
             "type": "RECHARGE_PENDING",
             "metadata.status": "REVIEW",
-            "metadata.gateway": "payq",
+            "metadata.gateway": {"$in": ["payq", "razorpay"]},
             "created_at": {"$gte": datetime.now(timezone.utc) - timedelta(hours=24)},
         }
     )

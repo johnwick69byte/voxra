@@ -128,7 +128,8 @@ for settlement; the server always re-fetches the status from PayQ.
 
 `verify_with_gateway()` checks `metadata.gateway` before calling PayQ. A legacy
 order returns `LEGACY` with no gateway call and no credit. The background
-reconciler only selects `metadata.gateway == "payq"`.
+reconciler only selects `payq` and `razorpay` orders, and asks each order's own
+gateway.
 
 ## Deployment checklist
 

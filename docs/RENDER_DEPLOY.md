@@ -23,6 +23,9 @@ Also ensure these match your local `.env`: Mongo, Upstash Redis (`REDIS_URL` and
 
 After changing env vars → **Manual Deploy** / restart the service.
 
+## Razorpay
+Optional, next to PayQ. See [RAZORPAY_PAYMENTS.md](RAZORPAY_PAYMENTS.md) for its variables and the switch.
+
 ## PayQ webhook
 Set this URL in the PayQ dashboard: `https://voxra-dkfe.onrender.com/api/wallet/recharge/webhook`
 The same page's **Webhook Secret** must be stored as `PAYQ_WEBHOOK_SECRET`.

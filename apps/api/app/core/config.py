@@ -51,6 +51,18 @@ class Settings(BaseSettings):
     # Optional override. Falls back to backend_url + /api/wallet/recharge/return
     payq_return_url: str = ""
 
+    # Which gateway new recharges use: "payq" or "razorpay".
+    payment_gateway: str = "payq"
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    # Set by us on the Razorpay webhook page; not the key secret.
+    razorpay_webhook_secret: str = ""
+    # Comma-separated mobile numbers that use Razorpay whatever payment_gateway says.
+    razorpay_tester_phones: str = ""
+    # Payments made with test keys are fake money. Turn this on only against a
+    # development database; otherwise they are verified but never credited.
+    razorpay_credit_test_payments: bool = False
+
     # Recharge economics: platform keeps 6% total, user is credited 94%.
     # PayQ's advertised gateway commission is 0%, so the default split is
     # 0% gateway + 6% platform service. The total is what matters to users.

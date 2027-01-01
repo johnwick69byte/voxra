@@ -14,7 +14,7 @@ from app.models.schemas import (
     ReportUserRequest,
     SupportMessageRequest,
 )
-from app.services import agora_service, payq_service, referral_service
+from app.services import agora_service, payq_service, razorpay_service, referral_service
 
 router = APIRouter(tags=["misc"])
 
@@ -59,6 +59,9 @@ async def healthz():
         ),
         "payq_configured": payq_service.configured(),
         "payq_webhook_configured": payq_service.webhook_configured(),
+        "payment_gateway": settings.payment_gateway,
+        "razorpay_configured": razorpay_service.configured(),
+        "razorpay_webhook_configured": razorpay_service.webhook_configured(),
         "jwt_expire_days": settings.jwt_expire_days,
     }
 

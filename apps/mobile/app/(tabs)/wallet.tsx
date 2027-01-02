@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { FlatList, Keyboard, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as LinkingExpo from "expo-linking";
@@ -10,7 +10,7 @@ import { checkRecharge, startRecharge, type RechargeResult } from "../../src/ser
 import { useAuthStore } from "../../src/store/authStore";
 import { PrimaryButton } from "../../src/components/PrimaryButton";
 import { SupportNumbers } from "../../src/components/SupportNumbers";
-import { AppText, Chip, ErrorState, Input, ListRow, Sheet, Skeleton } from "../../src/components/ui";
+import { AppText, Chip, ErrorState, KeyboardScreen, ListRow, Skeleton } from "../../src/components/ui";
 import { describeEntry, LEDGER_FILTERS } from "../../src/utils/ledger";
 import { successFeedback } from "../../src/utils/haptics";
 import { rupees } from "../../src/utils/money";
@@ -34,9 +34,10 @@ export default function WalletScreen() {
   const [paying, setPaying] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [customOpen, setCustomOpen] = useState(false);
   const [custom, setCustom] = useState("");
-  const [helpOpen, setHelpOpen] = useState(false);
+  const listRef = useRef<FlatList>(null);
+  const customY = useRef(0);
+  const customFocused = useRef(false);
   const reviewShown = useRef(false);
 
   const load = useCallback(async () => {
@@ -98,6 +99,16 @@ export default function WalletScreen() {
     });
     return () => sub.remove();
   }, [report]);
+
+  // Keep the amount box and its Pay button above the keyboard.
+  useEffect(() => {
+    const sub = Keyboard.addListener("keyboardDidShow", () => {
+      if (customFocused.current) {
+        listRef.current?.scrollToOffset({ offset: Math.max(0, customY.current - 60), animated: true });
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const pull = async () => {
     setPulling(true);
@@ -203,25 +214,56 @@ export default function WalletScreen() {
                 onPress={() => pay(p.amount, p.id)}
               />
             ))}
-        {packs ? (
-          <PackTile
-            top="Other"
-            bottom={`from ${rupees(limits.min)}`}
-            label="Choose another amount"
-            quiet
-            busy={paying === "custom"}
-            disabled={!!paying}
-            onPress={() => setCustomOpen(true)}
+      </View>
+
+      <View onLayout={(e) => (customY.current = e.nativeEvent.layout.y)}>
+        <AppText style={styles.customLabel}>Or enter any amount</AppText>
+        <View style={styles.customRow}>
+          <View style={styles.customField}>
+            <AppText style={styles.rupee}>₹</AppText>
+            <TextInput
+              style={styles.customInput}
+              placeholder={`${limits.min} or more`}
+              placeholderTextColor={theme.colors.textMuted}
+              keyboardType="number-pad"
+              value={custom}
+              onChangeText={(t) => setCustom(t.replace(/\D/g, "").slice(0, 6))}
+              onFocus={() => (customFocused.current = true)}
+              onBlur={() => (customFocused.current = false)}
+              accessibilityLabel="Amount to pay in rupees"
+            />
+          </View>
+          <PrimaryButton
+            label={customAmount ? `Pay ${rupees(customAmount)}` : "Pay"}
+            loading={paying === "custom"}
+            disabled={!packs || !!paying || !customAmount || !!customError}
+            onPress={() => {
+              Keyboard.dismiss();
+              pay(customAmount);
+            }}
+            style={styles.customPay}
           />
+        </View>
+        {customAmount ? (
+          <AppText style={[styles.customNote, customError ? { color: "#F87171" } : null]}>
+            {customError || `${rupees(credited(customAmount))} will be added to your wallet.`}
+          </AppText>
         ) : null}
       </View>
-      <View style={styles.note}>
-        <AppText style={styles.noteText}>
-          Pay by UPI.{limits.fee > 0 ? ` A ${Math.round(limits.fee * 1000) / 10}% fee is taken from each payment.` : ""}
-        </AppText>
-        <Pressable onPress={() => setHelpOpen(true)} hitSlop={12} accessibilityRole="button">
-          <AppText style={styles.link}>Payment help</AppText>
-        </Pressable>
+
+      <AppText style={styles.noteText}>
+        Pay by UPI.{limits.fee > 0 ? ` A ${Math.round(limits.fee * 1000) / 10}% fee is taken from each payment.` : ""}
+      </AppText>
+
+      <View style={styles.help}>
+        <AppText style={styles.helpTitle}>Payment help</AppText>
+        <AppText style={styles.helpText}>Call us if money left your account and did not arrive here.</AppText>
+        <SupportNumbers />
+        <ListRow
+          left={<Ionicons name="mail" size={20} color={theme.colors.brandLight} />}
+          title="Write to support"
+          onPress={() => router.push("/support")}
+        />
       </View>
 
       <AppText style={styles.section}>History</AppText>
@@ -234,8 +276,10 @@ export default function WalletScreen() {
   );
 
   return (
-    <View style={styles.wrap}>
+    <KeyboardScreen>
       <FlatList
+        ref={listRef}
+        keyboardShouldPersistTaps="handled"
         data={shown}
         keyExtractor={(e) => e.id}
         ListHeaderComponent={header}
@@ -267,48 +311,7 @@ export default function WalletScreen() {
           />
         )}
       />
-
-      <Sheet visible={customOpen} onClose={() => setCustomOpen(false)} title="Add another amount">
-        <Input
-          label="Amount to pay"
-          placeholder="₹"
-          keyboardType="number-pad"
-          value={custom}
-          onChangeText={(t) => setCustom(t.replace(/\D/g, "").slice(0, 6))}
-          autoFocus
-        />
-        <AppText style={[styles.customNote, customError ? { color: "#F87171" } : null]}>
-          {customError || (customAmount ? `${rupees(credited(customAmount))} will be added to your wallet.` : " ")}
-        </AppText>
-        <PrimaryButton
-          label={customAmount ? `Pay ${rupees(customAmount)}` : "Enter an amount"}
-          disabled={!customAmount || !!customError}
-          onPress={() => {
-            setCustomOpen(false);
-            pay(customAmount);
-          }}
-          style={{ marginTop: 14 }}
-        />
-      </Sheet>
-
-      <Sheet
-        visible={helpOpen}
-        onClose={() => setHelpOpen(false)}
-        title="Payment help"
-        subtitle="Call us if money left your account and did not arrive here."
-      >
-        <View style={{ height: 10 }} />
-        <SupportNumbers />
-        <ListRow
-          left={<Ionicons name="mail" size={20} color={theme.colors.brandLight} />}
-          title="Write to support"
-          onPress={() => {
-            setHelpOpen(false);
-            router.push("/support");
-          }}
-        />
-      </Sheet>
-    </View>
+    </KeyboardScreen>
   );
 }
 
@@ -319,7 +322,6 @@ function PackTile({
   onPress,
   busy,
   disabled,
-  quiet,
 }: {
   top: string;
   bottom: string;
@@ -327,7 +329,6 @@ function PackTile({
   onPress: () => void;
   busy: boolean;
   disabled: boolean;
-  quiet?: boolean;
 }) {
   return (
     <Pressable
@@ -339,7 +340,6 @@ function PackTile({
       style={({ pressed }) => [
         styles.pack,
         styles.packTile,
-        quiet && styles.packQuiet,
         (pressed || (disabled && !busy)) && { opacity: 0.55 },
       ]}
     >
@@ -352,7 +352,6 @@ function PackTile({
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, backgroundColor: theme.colors.background },
   balanceCard: {
     marginHorizontal: 16,
     paddingHorizontal: 22,
@@ -407,11 +406,33 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(45,212,191,0.35)",
   },
-  packQuiet: { backgroundColor: theme.colors.backgroundElevated, borderColor: "rgba(255,255,255,0.14)" },
   packTop: { fontFamily: theme.font.bodyBold, fontSize: 19, lineHeight: 26 },
   packBottom: { fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary },
-  note: { flexDirection: "row", gap: 16, paddingHorizontal: 20, marginTop: 12 },
-  noteText: { flex: 1, fontSize: 13, lineHeight: 19, color: theme.colors.textSecondary },
+  noteText: {
+    paddingHorizontal: 20,
+    marginTop: 12,
+    fontSize: 13,
+    lineHeight: 19,
+    color: theme.colors.textSecondary,
+  },
+  help: {
+    marginHorizontal: 16,
+    marginTop: 18,
+    paddingTop: 16,
+    paddingBottom: 6,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.backgroundElevated,
+    overflow: "hidden",
+  },
+  helpTitle: { paddingHorizontal: 20, fontFamily: theme.font.bodyBold, fontSize: 16, lineHeight: 22 },
+  helpText: {
+    paddingHorizontal: 20,
+    marginTop: 2,
+    marginBottom: 4,
+    fontSize: 13,
+    lineHeight: 19,
+    color: theme.colors.textSecondary,
+  },
   filters: { gap: 8, paddingHorizontal: 20, paddingBottom: 8 },
   empty: { paddingHorizontal: 20, paddingVertical: 18, color: theme.colors.textSecondary },
   entryIcon: {
@@ -424,5 +445,37 @@ const styles = StyleSheet.create({
   },
   entryIconIn: { backgroundColor: "rgba(45,212,191,0.14)" },
   amount: { fontFamily: theme.font.bodyBold, fontSize: 15, fontVariant: ["tabular-nums"] },
-  customNote: { marginTop: 8, fontSize: 14, lineHeight: 20, color: theme.colors.textSecondary },
+  customLabel: {
+    paddingHorizontal: 20,
+    marginTop: 18,
+    marginBottom: 8,
+    fontFamily: theme.font.bodySemi,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  customRow: { flexDirection: "row", gap: 10, paddingHorizontal: 16 },
+  customField: {
+    flex: 1,
+    height: 52,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 16,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: "rgba(45,212,191,0.35)",
+    backgroundColor: theme.colors.backgroundElevated,
+  },
+  rupee: { fontFamily: theme.font.bodyBold, fontSize: 18, lineHeight: 24 },
+  customInput: {
+    flex: 1,
+    minWidth: 0,
+    height: 50,
+    padding: 0,
+    fontFamily: theme.font.bodySemi,
+    fontSize: 16,
+    color: theme.colors.text,
+  },
+  customPay: { minWidth: 120 },
+  customNote: { paddingHorizontal: 20, marginTop: 8, fontSize: 14, lineHeight: 20, color: theme.colors.textSecondary },
 });

@@ -13,6 +13,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText, Chip, CreatorRowSkeleton, EmptyState, ErrorState, IconButton } from "../ui";
+import { HelpButton } from "../HelpButton";
 import { NotificationBell } from "../NotificationBell";
 import { CallSheet } from "../chat/CallSheet";
 import { CreatorCard, photoOf, type Creator } from "./CreatorCard";
@@ -223,7 +224,9 @@ export function Discover({ onBack }: { onBack?: () => void }) {
     <View style={styles.wrap}>
       <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
         {onBack ? <IconButton icon="chevron-back" label="Back" onPress={onBack} /> : null}
-        <AppText style={styles.title}>Discover</AppText>
+        <AppText style={styles.title} numberOfLines={1} adjustsFontSizeToFit>
+          Discover
+        </AppText>
         {isFan ? (
           <Pressable
             onPress={() => router.navigate("/(tabs)/wallet")}
@@ -233,11 +236,11 @@ export function Discover({ onBack }: { onBack?: () => void }) {
               balance == null ? "Open wallet" : `${rupees(Math.floor(balance))} in your wallet. Add money`
             }
           >
-            <Ionicons name="wallet-outline" size={17} color={theme.colors.brandLight} />
             <AppText style={styles.balanceText}>{balance == null ? "Wallet" : rupees(Math.floor(balance))}</AppText>
             <Ionicons name="add-circle" size={18} color={theme.colors.brandLight} />
           </Pressable>
         ) : null}
+        <HelpButton />
         <NotificationBell />
       </View>
 
@@ -370,8 +373,8 @@ export function Discover({ onBack }: { onBack?: () => void }) {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: theme.colors.background },
-  topBar: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 20, paddingBottom: 12 },
-  title: { flex: 1, fontFamily: theme.font.display, fontSize: 28, lineHeight: 38, letterSpacing: -0.6 },
+  topBar: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingBottom: 12 },
+  title: { flex: 1, fontFamily: theme.font.display, fontSize: 23, lineHeight: 32, letterSpacing: -0.6 },
   balance: {
     flexDirection: "row",
     alignItems: "center",

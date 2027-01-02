@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Toast from "react-native-toast-message";
 import { AppText, ErrorState, ListRow, Skeleton } from "../ui";
 import { CallRow } from "../CallRow";
+import { HelpButton } from "../HelpButton";
 import { NotificationBell } from "../NotificationBell";
 import { authAPI, callsAPI, creatorsAPI, earningsAPI, walletAPI } from "../../services/api";
 import { useAuthStore } from "../../store/authStore";
@@ -92,6 +93,7 @@ export function CreatorHome() {
         <AppText style={styles.title} numberOfLines={1}>
           {first ? `Hi, ${first}` : "Home"}
         </AppText>
+        <HelpButton />
         <NotificationBell />
       </View>
 
